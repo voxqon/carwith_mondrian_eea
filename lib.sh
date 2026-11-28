@@ -4,11 +4,12 @@ CW_ID=carwith_mondrian_eea
 CW_ADB=/data/adb
 CW_SYSTEM=
 CW_ROM=OS3.0.2.0.VMNEUXM
-CW_APK_SHA=081ac798b3a114f14e602b2cb1c5c691ff2cb47009c1a6ba4eebbb4e87caeb2f
+CW_APK_SHA=23bc945cdca484e8a5e52325ccfa33b91dcd09b540000ee994fc9799b4d1b54d
 CW_JAR_SHA=292e38490c907831a0cfde59db383418da34b32d0d102a52ca6ce98e190285f3
-CW_CARLIFE_SHA=00df4aaacbbc5837f3a0ef17fc55dfabf038596dd27b652cfb23c9722770a994
-CW_CARLIFE_NATIVE_SHA=420c6de2436243a6d09889e1d6e50fae5aea6aa3224e8cd007f6c04053f1ba78
-CW_LAYER_SHA=ab9b57795fb1cd4bbc2b483673bab1154c7ee0ddf1ad6aefce2c9d1274a7c4a6
+CW_CARLIFE_SHA=9d0b7eee4b1a27eda01fb16051cdfe036cb6a5a73bad9294cade1bb725aab82f
+CW_CARLIFE_PREVIOUS_SHA=00df4aaacbbc5837f3a0ef17fc55dfabf038596dd27b652cfb23c9722770a994
+CW_CARWITH_PACKAGE=com.miui.carlink
+CW_CARLIFE_PACKAGE=com.baidu.carlife.xiaomi
 CW_FILESYSTEMS=/proc/filesystems
 CW_MOUNTINFO=/proc/1/mountinfo
 
@@ -46,21 +47,10 @@ cw_check_rom() {
 }
 
 cw_payload_paths() {
-  CW_APK="$CW_MODDIR/system/product/app/CarWith/CarWith.apk"
-  CW_CARLIFE="$CW_MODDIR/system/product/app/CarLife/CarLife.apk"
-  CW_JAR="$CW_MODDIR/system/system_ext/framework/miui.car.server.jar"
-  # APatch's installer moves separate partitions and leaves relative symlinks.
-  [ -f "$CW_APK" ] || CW_APK="$CW_MODDIR/product/app/CarWith/CarWith.apk"
-  [ -f "$CW_CARLIFE" ] || CW_CARLIFE="$CW_MODDIR/product/app/CarLife/CarLife.apk"
-  [ -f "$CW_JAR" ] || CW_JAR="$CW_MODDIR/system_ext/framework/miui.car.server.jar"
-}
-
-cw_carlife_native_matches() {
-  cw_hash_matches "$CW_MODDIR/carlife-native.sha256" "$CW_CARLIFE_NATIVE_SHA" || return 1
-  (
-    cd "$1" 2>/dev/null &&
-      sha256sum -c "$CW_MODDIR/carlife-native.sha256" >/dev/null 2>&1
-  )
+  CW_APK="$CW_MODDIR/apps/CarWith.apk"
+  CW_CARLIFE="$CW_MODDIR/apps/CarLife.apk"
+  CW_JAR="$CW_MODDIR/framework/miui.car.server.jar"
+  [ -f "$CW_JAR" ] || CW_JAR="$CW_MODDIR/system/system_ext/framework/miui.car.server.jar"
 }
 
 cw_check_payload() {
@@ -68,8 +58,6 @@ cw_check_payload() {
   cw_hash_matches "$CW_APK" "$CW_APK_SHA" || { cw_error APK_CORRUPT; return 1; }
   cw_hash_matches "$CW_JAR" "$CW_JAR_SHA" || { cw_error JAR_CORRUPT; return 1; }
   cw_hash_matches "$CW_CARLIFE" "$CW_CARLIFE_SHA" || { cw_error CARLIFE_CORRUPT; return 1; }
-  cw_carlife_native_matches "${CW_CARLIFE%/*}/lib/arm64" ||
-    { cw_error CARLIFE_LIBS_CORRUPT; return 1; }
 }
 
 cw_desired() {
@@ -126,6 +114,7 @@ cw_guard() {
       cw_block_mount "${CW_ERROR:-VALIDATION_FAILED}" || return 1
     fi
   fi
+  rm -f "$CW_MODDIR/state/apps_result" || return 1
   cw_write_state boot_id "$(cw_boot_id)" || return 1
   cw_write_state boot_choice "$(cw_desired)"
 }
@@ -206,7 +195,9 @@ cw_check_backend() {
   case "${1:-$(cw_backend)}" in
     magisk) return 0 ;;
     apatch_overlay)
-      cw_hash_matches "$CW_MODDIR/carwith-layer.img" "$CW_LAYER_SHA" ||
+      local layer_sha
+      layer_sha=$(cat "$CW_MODDIR/carwith-layer.sha256" 2>/dev/null) || layer_sha=
+      cw_hash_matches "$CW_MODDIR/carwith-layer.img" "$layer_sha" ||
         { cw_error LAYER_CORRUPT; return 1; }
       [ -x "$CW_MODDIR/post-mount.sh" ] ||
         { cw_error OVERLAY_HOOK_MISSING; return 1; }
@@ -218,17 +209,14 @@ cw_check_backend() {
 
 cw_overlay_state() {
   [ -r "$CW_MOUNTINFO" ] || { echo unknown; return; }
-  local count
-  count=$(awk -v base="$CW_MODDIR/overlay_root/" '
-    ($5 == "/system_ext/framework" || $5 == "/product/app") &&
+  awk -v base="$CW_MODDIR/overlay_root/system_ext/framework" '
+    $5 == "/system_ext/framework" &&
     $6 ~ /^ro(,|$)/ && / - overlay / {
-      relative=substr($5, 2)
-      if (index($0, "lowerdir=" base relative ":" $5) ||
-          index($0, "lowerdir=" relative ":" $5)) n++
+      if (index("," $NF ",", ",lowerdir=system_ext/framework:" $5 ",") ||
+          index("," $NF ",", ",lowerdir=" base ":" $5 ",")) active=1
     }
-    END {print n+0}
-  ' "$CW_MOUNTINFO")
-  case "$count" in 0) echo missing ;; 2) echo active ;; *) echo partial ;; esac
+    END { print (active ? "active" : "missing") }
+  ' "$CW_MOUNTINFO"
 }
 
 cw_overlay_mount() {
@@ -243,9 +231,7 @@ cw_overlay_mount() {
     return 1
   fi
   [ "$(cw_overlay_state)" != active ] || return 0
-  if [ -e "$CW_SYSTEM/system_ext/framework/miui.car.server.jar" ] ||
-     [ -e "$CW_SYSTEM/product/app/CarWith" ] ||
-     [ -e "$CW_SYSTEM/product/app/CarLife" ]; then
+  if [ -e "$CW_SYSTEM/system_ext/framework/miui.car.server.jar" ]; then
     cw_block_mount TARGET_ALREADY_PRESENT
     return 1
   fi
@@ -254,7 +240,6 @@ cw_overlay_mount() {
     mkdir -p "$CW_LAYER" && chmod 0700 "$CW_LAYER" || exit 1
     cw_overlay_cleanup() {
       cd / || return 1
-      [ "${CW_APP_MOUNTED:-}" != yes ] || umount /product/app
       [ "${CW_FW_MOUNTED:-}" != yes ] || umount /system_ext/framework
       [ "${CW_LAYER_MOUNTED:-}" != yes ] || umount "$CW_LAYER"
     }
@@ -264,16 +249,11 @@ cw_overlay_mount() {
     cd "$CW_LAYER" || exit 1
     mount -t overlay overlay -o "ro,lowerdir=system_ext/framework:/system_ext/framework" /system_ext/framework || exit 1
     CW_FW_MOUNTED=yes
-    mount -t overlay overlay -o "ro,lowerdir=product/app:/product/app" /product/app || exit 1
-    CW_APP_MOUNTED=yes
     # OverlayFS holds the lower mount reference after the staging mount detaches.
     cd / || exit 1
     umount -l "$CW_LAYER" || exit 1
     CW_LAYER_MOUNTED=no
-    cw_hash_matches /system_ext/framework/miui.car.server.jar "$CW_JAR_SHA" &&
-      cw_hash_matches /product/app/CarWith/CarWith.apk "$CW_APK_SHA" &&
-      cw_hash_matches /product/app/CarLife/CarLife.apk "$CW_CARLIFE_SHA" &&
-      cw_carlife_native_matches /product/app/CarLife/lib/arm64 || exit 1
+    cw_hash_matches /system_ext/framework/miui.car.server.jar "$CW_JAR_SHA" || exit 1
     trap - EXIT
   ); then
     cw_write_state mount_result OVERLAY_MOUNTED
@@ -287,7 +267,7 @@ cw_overlay_mount() {
 cw_json_string() {
   # All fields are single-line diagnostics; flatten control characters.
   printf '"'
-  printf '%s' "$1" | tr '\000-\037' ' ' | sed 's/\\/\\\\/g; s/"/\\"/g'
+  printf '%s' "$1" | tr '[:cntrl:]' ' ' | sed 's/\\/\\\\/g; s/"/\\"/g'
   printf '"'
 }
 
@@ -299,18 +279,136 @@ cw_field() {
   cw_json_string "$2"
 }
 
-cw_is_system_package() {
-  sed -n 's/^[[:space:]]*pkgFlags=\[\([^]]*\)\].*/\1/p; s/^[[:space:]]*flags=\[\([^]]*\)\].*/\1/p' |
-    tr ' ' '\n' | grep -qx SYSTEM
+cw_package_info() {
+  local package="$1" expected="$2" packages system_packages base
+  CW_PACKAGE=unknown
+  CW_PACKAGE_PATH=
+  CW_PACKAGE_KIND=unknown
+  CW_PACKAGE_APK=missing
+  CW_PACKAGE_ERROR=
+  # "pm path" returns an error for both a missing package and an unavailable PM.
+  # Keep both output descriptors on a pipe for the Binder call. Android may
+  # reject a module-owned log file if it is passed to Package Manager directly.
+  if ! packages=$(pm list packages -f --user 0 "$package" 2>&1); then
+    CW_PACKAGE_ERROR=$packages
+    return 1
+  fi
+  CW_PACKAGE_PATH=$(printf '%s\n' "$packages" |
+    awk -F= -v pkg="$package" '/^package:\// && NF > 1 && $NF == pkg {
+      print substr($0, 9, length($0) - 8 - length(pkg) - 1)
+      exit
+    }')
+  if [ -z "$CW_PACKAGE_PATH" ]; then
+    CW_PACKAGE=missing
+    return 0
+  fi
+  CW_PACKAGE=installed
+  if ! system_packages=$(pm list packages -s --user 0 "$package" 2>&1); then
+    CW_PACKAGE_ERROR=$system_packages
+    return 1
+  fi
+  if printf '%s\n' "$system_packages" | grep -Fxq "package:$package"; then
+    CW_PACKAGE_KIND=system
+  else
+    case "$CW_PACKAGE_PATH" in /data/app/*) CW_PACKAGE_KIND=user ;; esac
+  fi
+  base="$CW_SYSTEM$CW_PACKAGE_PATH"
+  CW_PACKAGE_APK=unknown
+  if [ -r "$base" ]; then
+    CW_PACKAGE_APK=different
+    cw_hash_matches "$base" "$expected" && CW_PACKAGE_APK=match
+  fi
+  return 0
+}
+
+cw_apps_requested() {
+  local boot_id
+  [ -f "$CW_MODDIR/module.prop" ] &&
+    [ ! -f "$CW_MODDIR/disable" ] && [ ! -f "$CW_MODDIR/remove" ] &&
+    ! cw_update_pending && [ "$(cw_desired)" = on ] &&
+    [ "$(cat "$CW_MODDIR/state/boot_choice" 2>/dev/null)" = on ] || return 1
+  boot_id=$(cw_boot_id) &&
+    [ -n "$boot_id" ] && [ "$(cat "$CW_MODDIR/state/boot_id" 2>/dev/null)" = "$boot_id" ]
+}
+
+cw_install_app() {
+  local package="$1" apk="$2" expected="$3" size output install_mode=
+  cw_apps_requested || return 1
+  if ! cw_package_info "$package" "$expected"; then
+    printf '%s: cannot query Package Manager\n%s\n' "$package" "$CW_PACKAGE_ERROR" >&2
+    return 1
+  fi
+  if [ "$CW_PACKAGE" = missing ]; then
+    # Do not replace a package that appears after the query.
+    install_mode=-R
+  elif [ "$package" = "$CW_CARLIFE_PACKAGE" ] && [ "$CW_PACKAGE_KIND" = user ] &&
+      [ "$CW_PACKAGE_APK" = different ] &&
+      cw_hash_matches "$CW_SYSTEM$CW_PACKAGE_PATH" "$CW_CARLIFE_PREVIOUS_SHA"; then
+    # Upgrade the previously bundled 8.8.4 in place, retaining app data.
+    install_mode=-r
+  fi
+  if [ -n "$install_mode" ]; then
+    size=$(wc -c < "$apk") || return 1
+    cw_apps_requested || return 1
+    # With -S and no path, Package Manager reads stdin. HyperOS rejects a
+    # positional "-" here. Stdin keeps the APK inside the module directory.
+    if ! output=$(cat "$apk" | pm install --user 0 "$install_mode" -S "$size" 2>&1); then
+      printf '%s: install failed\n%s\n' "$package" "$output" >&2
+      return 1
+    fi
+    printf '%s: %s\n' "$package" "$output"
+    if ! cw_package_info "$package" "$expected"; then
+      printf '%s: cannot verify installation\n%s\n' "$package" "$CW_PACKAGE_ERROR" >&2
+      return 1
+    fi
+  fi
+  if [ "$CW_PACKAGE_KIND" = user ] && [ "$CW_PACKAGE_APK" = match ]; then
+    return 0
+  fi
+  printf '%s: %s %s (%s)\n' "$package" "$CW_PACKAGE_KIND" "$CW_PACKAGE_APK" "$CW_PACKAGE_PATH" >&2
+  return 1
+}
+
+cw_install_apps() {
+  local remaining=90 carlife_result=OK carwith_result=OK
+  cw_apps_requested || return 0
+  while [ "$(getprop sys.boot_completed)" != 1 ]; do
+    cw_apps_requested || return 0
+    if [ "$remaining" = 0 ]; then
+      cw_write_state apps_result BOOT_INCOMPLETE
+      return 1
+    fi
+    remaining=$((remaining - 1))
+    sleep 2
+  done
+  cw_apps_requested || return 0
+  cw_check_rom && cw_check_payload &&
+    cw_hash_matches "$CW_SYSTEM/system_ext/framework/miui.car.server.jar" "$CW_JAR_SHA" || {
+      cw_write_state apps_result "${CW_ERROR:-JAR_NOT_MOUNTED}"
+      return 1
+    }
+  cw_write_state apps_result APPS_INSTALLING || return 1
+  cw_install_app "$CW_CARLIFE_PACKAGE" "$CW_CARLIFE" "$CW_CARLIFE_SHA" || carlife_result=CARLIFE_INSTALL_FAILED
+  cw_install_app "$CW_CARWITH_PACKAGE" "$CW_APK" "$CW_APK_SHA" || carwith_result=CARWITH_INSTALL_FAILED
+  if [ "$carlife_result" != OK ] || [ "$carwith_result" != OK ]; then
+    if [ "$carwith_result" = OK ]; then
+      cw_write_state apps_result "$carlife_result"
+    elif [ "$carlife_result" = OK ]; then
+      cw_write_state apps_result "$carwith_result"
+    else
+      cw_write_state apps_result APPS_INSTALL_FAILED
+    fi
+    return 1
+  fi
+  cw_write_state apps_result OK
 }
 
 cw_status() {
   cw_root || return 1
   local rom_error payload_error hook_error desired boot_choice boot_id pending enabled update
-  local apk_state jar_state service_state pkg_state pkg_paths service_output pkg_dump system_app
+  local apk_state jar_state service_state pkg_state pkg_path service_output app_kind apps_result
   local backend_error backend conflict overlay_state
-  local carlife_state carlife_native carlife_pkg carlife_paths carlife_system carlife_dump
-  local carlife_version carlife_code carlife_compatible
+  local carlife_state carlife_pkg carlife_path carlife_kind
   rom_error=OK
   cw_check_rom || rom_error=$CW_ERROR
   payload_error=OK
@@ -332,25 +430,14 @@ cw_status() {
   [ "$desired" = "$boot_choice" ] || pending=yes
   [ "$update" = no ] || pending=yes
   if [ "$enabled" != yes ] && [ "$boot_choice" = on ]; then pending=yes; fi
-  apk_state=missing
-  jar_state=missing
-  carlife_state=missing
-  carlife_native=missing
-  if [ -f "$CW_SYSTEM/product/app/CarWith/CarWith.apk" ]; then
-    apk_state=different
-    cw_hash_matches "$CW_SYSTEM/product/app/CarWith/CarWith.apk" "$CW_APK_SHA" && apk_state=match
+  apps_result=
+  if [ "$boot_choice" = on ]; then
+    apps_result=$(cat "$CW_MODDIR/state/apps_result" 2>/dev/null) || apps_result=
   fi
+  jar_state=missing
   if [ -f "$CW_SYSTEM/system_ext/framework/miui.car.server.jar" ]; then
     jar_state=different
     cw_hash_matches "$CW_SYSTEM/system_ext/framework/miui.car.server.jar" "$CW_JAR_SHA" && jar_state=match
-  fi
-  if [ -f "$CW_SYSTEM/product/app/CarLife/CarLife.apk" ]; then
-    carlife_state=different
-    cw_hash_matches "$CW_SYSTEM/product/app/CarLife/CarLife.apk" "$CW_CARLIFE_SHA" && carlife_state=match
-  fi
-  if [ -d "$CW_SYSTEM/product/app/CarLife/lib/arm64" ]; then
-    carlife_native=different
-    cw_carlife_native_matches "$CW_SYSTEM/product/app/CarLife/lib/arm64" && carlife_native=match
   fi
   service_output=$(service check MiuiCarService 2>/dev/null)
   service_state=unknown
@@ -358,57 +445,20 @@ cw_status() {
     *"not found"*) service_state=missing ;;
     *": found"*) service_state=found ;;
   esac
-  pkg_state=unknown
-  system_app=unknown
-  if pkg_paths=$(pm path --user 0 com.miui.carlink 2>/dev/null); then
-    pkg_state=missing
-    [ -z "$pkg_paths" ] || pkg_state=installed
-  fi
-  if [ "$pkg_state" = installed ]; then
-    pkg_dump=$(dumpsys package com.miui.carlink 2>/dev/null)
-    if printf '%s\n' "$pkg_dump" | cw_is_system_package; then
-      system_app=yes
-    else
-      system_app=no
-    fi
-  fi
-  carlife_pkg=unknown
-  carlife_system=unknown
-  carlife_version=
-  carlife_code=
-  carlife_compatible=unknown
-  if carlife_paths=$(pm path --user 0 com.baidu.carlife.xiaomi 2>/dev/null); then
-    carlife_pkg=missing
-    [ -z "$carlife_paths" ] || carlife_pkg=installed
-  fi
-  if [ "$carlife_pkg" = installed ]; then
-    carlife_dump=$(dumpsys package com.baidu.carlife.xiaomi 2>/dev/null)
-    if printf '%s\n' "$carlife_dump" | cw_is_system_package; then
-      carlife_system=yes
-    else
-      carlife_system=no
-    fi
-    carlife_version=$(printf '%s\n' "$carlife_dump" |
-      sed -n 's/^[[:space:]]*versionName=//p' | head -n 1)
-    carlife_code=$(printf '%s\n' "$carlife_dump" |
-      sed -n 's/^[[:space:]]*versionCode=\([0-9][0-9]*\).*/\1/p' | head -n 1)
-    if [ -n "$carlife_code" ]; then
-      carlife_compatible=no
-      [ "$carlife_code" -ge 220 ] && carlife_compatible=yes
-    fi
-  fi
+  cw_package_info "$CW_CARWITH_PACKAGE" "$CW_APK_SHA" 2>/dev/null || :
+  pkg_state=$CW_PACKAGE pkg_path=$CW_PACKAGE_PATH app_kind=$CW_PACKAGE_KIND apk_state=$CW_PACKAGE_APK
+  cw_package_info "$CW_CARLIFE_PACKAGE" "$CW_CARLIFE_SHA" 2>/dev/null || :
+  carlife_pkg=$CW_PACKAGE carlife_path=$CW_PACKAGE_PATH carlife_kind=$CW_PACKAGE_KIND carlife_state=$CW_PACKAGE_APK
   backend=$(cw_backend)
   backend_error=OK
   cw_check_backend "$backend" || backend_error=$CW_ERROR
   conflict=no
-  if [ "$backend_error" != OK ] &&
-     { [ "$apk_state" != missing ] || [ "$jar_state" != missing ] ||
-       [ "$carlife_state" != missing ] || [ "$carlife_native" != missing ]; }; then conflict=yes; fi
+  if [ "$backend_error" != OK ] && [ "$jar_state" != missing ]; then conflict=yes; fi
   overlay_state=not_used
   if [ "$(cw_mode)" = apatch_overlay ]; then overlay_state=$(cw_overlay_state); fi
   CW_FIRST=yes
   printf '{'
-  cw_field schema 1
+  cw_field schema 2
   cw_field module_version "$(sed -n 's/^version=//p' "$CW_MODDIR/module.prop" | head -n 1)"
   cw_field manager "$(cw_manager)"
   cw_field mount_backend "$backend"
@@ -430,16 +480,13 @@ cw_status() {
   cw_field apk "$apk_state"
   cw_field jar "$jar_state"
   cw_field package "$pkg_state"
-  cw_field system_app "$system_app"
-  cw_field package_paths "$pkg_paths"
+  cw_field app_kind "$app_kind"
+  cw_field package_path "$pkg_path"
   cw_field carlife_apk "$carlife_state"
-  cw_field carlife_native "$carlife_native"
   cw_field carlife_package "$carlife_pkg"
-  cw_field carlife_system_app "$carlife_system"
-  cw_field carlife_package_paths "$carlife_paths"
-  cw_field carlife_version "$carlife_version"
-  cw_field carlife_version_code "$carlife_code"
-  cw_field carlife_compatible "$carlife_compatible"
+  cw_field carlife_app_kind "$carlife_kind"
+  cw_field carlife_package_path "$carlife_path"
+  cw_field apps_result "$apps_result"
   cw_field binder "$service_state"
   cw_field selinux "$(getenforce 2>/dev/null)"
   printf '}\n'

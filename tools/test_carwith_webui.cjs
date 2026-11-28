@@ -9,16 +9,15 @@ const webroot = path.join(root, "webroot");
 const evidence = process.env.WEBUI_EVIDENCE || path.join(root, "dist/webui-tests");
 const version = fs.readFileSync(path.join(root, "module.prop"), "utf8").match(/^version=(.+)$/m)[1].trim();
 const initial = {
-  schema: "1", module_version: version, manager: "Magisk", mount_backend: "magisk",
+  schema: "2", module_version: version, manager: "Magisk", mount_backend: "magisk",
   backend_check: "OK", mount_conflict: "no", overlay_state: "not_used",
   device: "mondrian", rom: "OS3.0.2.0.VMNEUXM", sdk: "35",
   compatibility: "OK", payload: "OK", guard: "OK", guard_reason: "",
   enabled: "yes", update_pending: "no", desired: "off", boot_choice: "off",
   reboot_required: "no", apk: "missing", jar: "missing", package: "missing",
-  system_app: "unknown", package_paths: "", binder: "missing", selinux: "Enforcing",
-  carlife_apk: "missing", carlife_package: "missing", carlife_system_app: "unknown",
-  carlife_package_paths: "", carlife_version: "",
-  carlife_native: "missing", carlife_compatible: "unknown",
+  app_kind: "unknown", package_path: "", binder: "missing", selinux: "Enforcing",
+  carlife_apk: "missing", carlife_package: "missing", carlife_app_kind: "unknown",
+  carlife_package_path: "", apps_result: "",
 };
 
 async function main() {
@@ -33,7 +32,7 @@ async function main() {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_EXE });
   const results = [];
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
@@ -95,11 +94,10 @@ async function main() {
     }
     await update({
       desired: "on", boot_choice: "on", reboot_required: "no", apk: "match", jar: "match",
-      binder: "found", package: "installed", system_app: "yes",
-      package_paths: "package:/product/app/CarWith/CarWith.apk",
-      carlife_apk: "match", carlife_package: "installed", carlife_system_app: "yes",
-      carlife_package_paths: "package:/product/app/CarLife/CarLife.apk",
-      carlife_native: "match", carlife_compatible: "yes", carlife_version: "8.8.4",
+      binder: "found", package: "installed", app_kind: "user",
+      package_path: "/data/app/CarWith/base.apk",
+      carlife_apk: "match", carlife_package: "installed", carlife_app_kind: "user",
+      carlife_package_path: "/data/app/CarLife/base.apk", apps_result: "OK",
     }, "基础服务就绪");
     await page.locator("#open").click();
     await page.waitForFunction(() => window.executed.some(command => command.endsWith(" open")));
@@ -107,7 +105,7 @@ async function main() {
     results.push("registered service and CarWith settings command");
     assert.equal(await page.locator(".diagnostics").getAttribute("open"), null);
     assert.equal(await page.locator("#notice").isHidden(), true);
-    assert.equal(await page.locator("#carlife-state").textContent(), "已安装");
+    assert.equal(await page.locator("#carlife-state").textContent(), "普通应用已安装");
     assert.equal(await page.locator("footer").evaluate(el => el.getBoundingClientRect().bottom <= innerHeight), true);
     results.push("compact default view fits one mobile screen with diagnostics folded");
     await page.locator("#feedback").evaluate(el => { el.hidden = true; });
@@ -148,21 +146,21 @@ async function main() {
     assert.match(await page.locator("#backend-detail").textContent(), /OverlayFS/);
     assert.equal(await page.locator("#notice").isHidden(), true);
     await update({ desired: "on", boot_choice: "on", apk: "match", jar: "match",
-      binder: "found", package: "installed", system_app: "yes",
-      carlife_apk: "match", carlife_package: "installed", carlife_system_app: "yes",
-      carlife_native: "match", carlife_compatible: "yes" }, "部署尚未就绪");
+      binder: "found", package: "installed", app_kind: "user",
+      carlife_apk: "match", carlife_package: "installed", carlife_app_kind: "user" }, "部署尚未就绪");
     await update({ overlay_state: "active" }, "基础服务就绪");
     await page.screenshot({ path: path.join(evidence, "webui-mobile-native-overlay.png"), fullPage: true });
     results.push("native read-only overlay requires actual init mounts for readiness");
-    await update({ carlife_package: "missing" }, "部署尚未就绪");
-    await update({ carlife_package: "installed", carlife_system_app: "no" }, "部署尚未就绪");
-    results.push("missing or unsystemized CarLife cannot report readiness");
-    await update({ carlife_system_app: "yes", carlife_native: "different" }, "部署尚未就绪");
-    assert.equal(await page.locator("#carlife-state").textContent(), "原生库未就绪");
-    await update({ carlife_native: "match", carlife_compatible: "no" }, "部署尚未就绪");
-    assert.equal(await page.locator("#carlife-state").textContent(), "版本过低");
-    await update({ carlife_compatible: "unknown" }, "部署尚未就绪");
-    results.push("missing native libraries and incompatible or unknown CarLife versions never report readiness");
+    await update({ carlife_package: "missing", apps_result: "APPS_INSTALLING" }, "正在安装普通应用");
+    await update({ apps_result: "APPS_INSTALL_FAILED" }, "部署尚未就绪");
+    assert.match(await page.locator("#status-message").textContent(), /apps.log/);
+    await update({ carlife_package: "installed", carlife_app_kind: "system" }, "部署尚未就绪");
+    assert.equal(await page.locator("#carlife-state").textContent(), "检测到系统应用");
+    await update({ carlife_app_kind: "user", carlife_apk: "different" }, "部署尚未就绪");
+    assert.equal(await page.locator("#carlife-state").textContent(), "已保留其他版本");
+    await update({ desired: "off", boot_choice: "off", jar: "missing", binder: "missing" }, "未部署");
+    assert.equal(await page.locator("#apk-state").textContent(), "普通应用已安装");
+    results.push("installation progress, failures and retained user apps show their actual states");
     await update(initial, "未部署");
     await update({ compatibility: "ROM_MISMATCH", rom: '<img src=x onerror="alert(1)">' }, "系统不匹配");
     assert.equal(await page.locator("#deployment-toggle").isDisabled(), true);
@@ -187,9 +185,9 @@ async function main() {
     results.push("mount failure never reports ready");
     await update({
       ...initial, desired: "on", boot_choice: "on", apk: "match", jar: "match",
-      binder: "found", package: "installed", system_app: "no",
+      binder: "found", package: "installed", app_kind: "system",
     }, "部署尚未就绪");
-    results.push("user APK alone never reports system installation success");
+    results.push("a legacy system APK cannot report ordinary app readiness");
     await update(initial, "未部署");
     await page.evaluate(() => { window.failNext = "status"; });
     await page.locator("#refresh").click();
@@ -218,7 +216,7 @@ async function main() {
       const shellStatus = JSON.parse(fs.readFileSync(process.env.STATUS_FIXTURE, "utf8"));
       assert.equal(shellStatus.module_version, version);
       await update(shellStatus, "基础服务就绪");
-      assert.equal(await page.locator("#carlife-state").textContent(), "已安装");
+      assert.equal(await page.locator("#carlife-state").textContent(), "普通应用已安装");
       results.push("actual shell fixture status is accepted by the WebUI and reports all components ready");
     }
     const offline = await browser.newPage({ viewport: { width: 390, height: 844 } });

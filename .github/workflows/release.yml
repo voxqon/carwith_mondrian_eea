@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag, for example v1.2.4
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate tag format
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::Expected a version tag such as v1.2.4.'
+            exit 1
+          fi
+
+      - name: Check out tagged source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Check module version
+        run: |
+          version=$(sed -n 's/^version=//p' module.prop)
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            echo '::error::The tag must match the version in module.prop.'
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == push && "$(git rev-parse HEAD)" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ]]; then
+            echo '::error::The tag changed after the push event.'
+            exit 1
+          fi
+
+      - name: Build mkfs.erofs 1.8.10 with SELinux support
+        env:
+          EROFS_REVISION: 51b5939b5f783221310d25146e6a2019ba8129b6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake build-essential libselinux1-dev libtool pkg-config uuid-dev
+          mkdir "$RUNNER_TEMP/erofs-utils"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://codeload.github.com/erofs/erofs-utils/tar.gz/$EROFS_REVISION" \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP/erofs-utils"
+          cd "$RUNNER_TEMP/erofs-utils"
+          autoreconf -fi
+          ./configure --with-selinux
+          make -j"$(nproc)"
+          echo "EROFS_MKFS=$PWD/mkfs/mkfs.erofs" >> "$GITHUB_ENV"
+
+      - name: Build and test release archives
+        run: |
+          python3 tools/build_carwith_module.py
+          tests=$(mktemp -d)
+          packages=(dist/*_Magisk_APatch_WebUI.zip)
+          if [[ ${#packages[@]} -ne 1 || ! -f "${packages[0]}" ]]; then
+            echo '::error::Expected exactly one module ZIP.'
+            exit 1
+          fi
+          module_id=carwith_mondrian_eea
+          sh tools/test_carwith_install.sh "${packages[0]}" "$tests/install"
+          bash tools/test_carwith_backend.sh "$PWD" "$tests/backend" "$tests/install/APatch/adb/modules/$module_id"
+          PYTHON_EXE=python3 bash tools/test_carwith_module.sh "$PWD" "$tests/module" "$tests/install/Magisk/adb/modules/$module_id"
+          (cd dist && sha256sum -c -- *.zip.sha256)
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag_ref="refs/tags/$RELEASE_TAG"
+          tag_refs=$(git ls-remote --exit-code origin "$tag_ref" "$tag_ref^{}")
+          remote_commit=$(awk -v tag="$tag_ref" '$2 == tag {sha=$1} $2 == tag "^{}" {peeled=$1} END {print peeled ? peeled : sha}' <<< "$tag_refs")
+          if [[ "$remote_commit" != "$(git rev-parse HEAD)" ]]; then
+            echo '::error::The remote tag no longer points to the built commit.'
+            exit 1
+          fi
+
+          assets=(dist/*.zip dist/*.zip.sha256 dist/*_verification.json)
+          if ! gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/release-draft"; then
+            notes="docs/releases/$RELEASE_TAG.md"
+            if [[ -s "$notes" ]]; then
+              notes_arg=(--notes-file "$notes")
+            else
+              notes_arg=(--generate-notes)
+            fi
+            gh release create "$RELEASE_TAG" --verify-tag --draft \
+              --title "CarWith for mondrian EEA $RELEASE_TAG" "${notes_arg[@]}"
+            echo true > "$RUNNER_TEMP/release-draft"
+          fi
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          if [[ "$(cat "$RUNNER_TEMP/release-draft")" == true ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false
+          fi

@@ -14,45 +14,22 @@ CW_MODDIR=$MODPATH
 . "$MODPATH/lib.sh"
 ui_print "- Checking mondrian EEA / Android 15 / exact framework hashes"
 cw_check_rom || abort "! Unsupported target: $CW_ERROR"
-ui_print "- Expanding original components"
+ui_print "- Checking original components"
 (
   cd "$MODPATH" &&
     sha256sum -c payload.sha256 >/dev/null 2>&1
-) || abort "! Compressed payload checksum failed."
-unxz -c "$MODPATH/carwith-layer.img.xz" > "$MODPATH/carwith-layer.img" ||
-  abort "! Cannot expand component image. The root manager must provide XZ support."
-cw_hash_matches "$MODPATH/carwith-layer.img" "$CW_LAYER_SHA" ||
-  abort "! Invalid original component image."
-while read -r CW_HEAD CW_BLOCKS CW_TAIL CW_BYTES CW_FILE; do
-  case "$CW_HEAD:$CW_BLOCKS:$CW_TAIL:$CW_BYTES" in
-    *[!0-9:]*|:*|*:|*::*) abort "! Invalid component extent." ;;
-  esac
-  case "$CW_FILE" in
-    system/product/app/CarWith/CarWith.apk|system/product/app/CarLife/CarLife.apk|system/system_ext/framework/miui.car.server.jar) ;;
-    system/product/app/CarLife/lib/arm64/*)
-      CW_NAME=${CW_FILE##*/}
-      case "$CW_NAME" in ''|.|..|*[!a-zA-Z0-9_.+-]*) abort "! Invalid component name." ;; esac
-      [ "$CW_FILE" = "system/product/app/CarLife/lib/arm64/$CW_NAME" ] ||
-        abort "! Invalid component path."
-      ;;
-    *) abort "! Unexpected component path." ;;
-  esac
-  mkdir -p "$MODPATH/${CW_FILE%/*}" || abort "! Cannot create component directory."
-  dd if="$MODPATH/carwith-layer.img" of="$MODPATH/$CW_FILE" \
-    bs=4096 skip="$CW_HEAD" count="$CW_BLOCKS" 2>/dev/null ||
-    abort "! Cannot restore component."
-  if [ "$CW_BYTES" != 0 ]; then
-    dd if="$MODPATH/carwith-layer.img" bs=4096 iflag=skip_bytes,count_bytes \
-      skip="$CW_TAIL" count="$CW_BYTES" \
-      2>/dev/null >> "$MODPATH/$CW_FILE" || abort "! Cannot restore component tail."
-  fi
-done < "$MODPATH/payload.map"
+) || abort "! Payload checksum failed."
 cw_check_payload || abort "! Invalid original payload: $CW_ERROR"
-rm -f "$MODPATH/carwith-layer.img.xz" "$MODPATH/payload.map" "$MODPATH/payload.sha256" ||
-  abort "! Cannot remove installation payload."
+if [ "$CW_INSTALL_MANAGER" = Magisk ]; then
+  mkdir -p "$MODPATH/system/system_ext/framework" &&
+    mv "$CW_JAR" "$MODPATH/system/system_ext/framework/miui.car.server.jar" &&
+    rm -f "$MODPATH/carwith-layer.img" "$MODPATH/carwith-layer.sha256" ||
+    abort "! Cannot stage the Magisk service JAR."
+fi
+rm -f "$MODPATH/payload.sha256" || abort "! Cannot remove installation checksums."
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
-for CW_SCRIPT in lib.sh control.sh boot-guard.sh post-mount.sh action.sh uninstall.sh; do
+for CW_SCRIPT in lib.sh control.sh boot-guard.sh post-mount.sh service.sh action.sh uninstall.sh; do
   set_perm "$MODPATH/$CW_SCRIPT" 0 0 0755
 done
 mkdir -p "$MODPATH/state" || abort "! Cannot create module state"
@@ -74,8 +51,11 @@ cp -f "$MODPATH/boot-guard.sh" "$CW_HOOK" || abort "! Cannot install early valid
 set_perm "$CW_HOOK" 0 0 0755
 cw_check_hook || abort "! Early validation hook check failed"
 
-ui_print "- CarWith APK, Xiaomi CarLife 8.8.4, 49 ARM64 native entries and service JAR included"
+ui_print "- CarWith and CarLife install as user apps. Only the service JAR is mounted."
 ui_print "- Installation starts UNDEPLOYED, including module upgrades"
 ui_print "- Reboot once, then open WebUI and select Deploy; reboot to apply"
-ui_print "- APatch: native read-only EROFS / OverlayFS; no MetaModule required"
-ui_print "- Magisk: open with WebUI X: Portable (root / ksu.exec permission)"
+if [ "$CW_INSTALL_MANAGER" = APatch ]; then
+  ui_print "- APatch: the module mounts the JAR itself; no MetaModule required"
+else
+  ui_print "- Magisk: open with WebUI X: Portable (root / ksu.exec permission)"
+fi

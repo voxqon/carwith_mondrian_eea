@@ -14,17 +14,20 @@ following components retain their own licenses and ownership:
 - `webroot/assets/carwith.png` is rendered from the original CarWith application's
   `app_icon_carwith` Android vector resource. CarWith's original APK, service JAR
   and icon remain the property of their respective rights holders.
-- Xiaomi CarLife 8.8.4 (`com.baidu.carlife.xiaomi`, versionCode 273) is an
-  unmodified signed APK obtained from the MemeOS Updates mirror, not from either
-  mondrian source ROM:
-  https://memeosupdates.com/apps/com.baidu.carlife.xiaomi/273
-  Its v1/v2 signatures were verified with Android apksig 8.7.3. Its signing
-  certificate matches the ordinary CarLife APK downloaded through Baidu's
+- The bundled CarWith APK (`com.miui.carlink`, versionCode 104000023) is the
+  unmodified APK from an existing user installation on the target EEA device.
+  Its signing certificate matches the original CarWith from the Chinese ROM.
+- Xiaomi CarLife 8.8.5 (`com.baidu.carlife.xiaomi`, versionCode 274) is an
+  unmodified APK supplied by the user from Voyager HyperOS Update's public
+  Telegram post. https://t.me/VoyagerMIUIUpdate/17022
+  Its v1/v2 signatures were verified with Android SDK Build-Tools 34.0.0
+  `apksigner`. The signing certificate matches the previous 8.8.4 APK and
+  the ordinary CarLife APK downloaded through Baidu's
   official owner page: https://carlife.baidu.com/carlife/carowner
   The ordinary APK is a certificate reference only and is not distributed here.
-  All 49 files under `system/product/app/CarLife/lib/arm64/` are copied verbatim
-  from the bundled APK. They include a speech model named `libvad.dnn.so`;
-  48 entries are ELF libraries. APK, libraries and bundled third-party materials
+  The 49 files under the APK's `lib/arm64-v8a/` are installed by Android.
+  They include a speech model named `libvad.dnn.so` and 48 ELF libraries.
+  APK, libraries and bundled third-party materials
   remain the property of their respective rights holders. No relicensing is
   implied. The release's `payload-manifest.json` records provenance;
   `carlife-native.sha256` records the native file hashes.

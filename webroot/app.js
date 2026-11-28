@@ -18,7 +18,6 @@
     APK_CORRUPT: "模块内的 CarWith APK 校验失败",
     JAR_CORRUPT: "模块内的服务 JAR 校验失败",
     CARLIFE_CORRUPT: "模块内的 CarLife 组件校验失败",
-    CARLIFE_LIBS_CORRUPT: "模块内的 CarLife 原生库校验失败",
     GUARD_MISSING: "提前启动校验脚本缺失或被修改，请重装模块",
     MODULE_DISABLED: "模块已在 Root 管理器中停用",
     MODULE_REMOVING: "模块已安排卸载",
@@ -32,6 +31,10 @@
     OVERLAY_MOUNT_FAILED: "启动挂载失败，已撤销部署，请查看 state/mount.log",
     TARGET_ALREADY_PRESENT: "目标位置已存在组件，请先处理其他模块或系统内置版本",
     BOOT_STAGE_REQUIRED: "挂载只能在系统启动阶段执行",
+    JAR_NOT_MOUNTED: "未检测到已挂载的服务 JAR",
+    CARLIFE_INSTALL_FAILED: "CarLife 安装或校验失败，请查看 state/apps.log",
+    CARWITH_INSTALL_FAILED: "CarWith 安装或校验失败，请查看 state/apps.log",
+    APPS_INSTALL_FAILED: "普通应用安装或校验未通过，请查看组件状态和 state/apps.log",
   };
   let current = null;
   let busy = false;
@@ -96,6 +99,9 @@
 
   function render(s) {
     current = s;
+    const carwithReady = s.package === "installed" && s.app_kind === "user" && s.apk === "match";
+    const carlifeReady = s.carlife_package === "installed" &&
+      s.carlife_app_kind === "user" && s.carlife_apk === "match";
     let title, message, tone = "warn";
     if (s.compatibility !== "OK") {
       title = "系统不匹配";
@@ -122,30 +128,30 @@
     } else if (s.reboot_required === "yes") {
       title = s.desired === "on" ? "等待重启部署" : "等待重启撤销";
       message = s.desired === "on"
-        ? "CarWith、CarLife 与车联服务将在重启后加载。"
-        : "已选择取消部署，本次启动中已加载的应用和服务仍可能运行。";
+        ? "重启时挂载服务 JAR，系统启动后安装两个普通应用。"
+        : "重启后停止挂载服务 JAR，已安装的普通应用会保留。";
     } else if (s.desired === "off") {
       title = "未部署";
-      message = "CarWith、CarLife 与车联服务的部署已关闭。";
+      message = "服务 JAR 未部署，已安装的普通应用会保留。";
       tone = "neutral";
-      if (s.apk !== "missing" || s.jar !== "missing" || s.carlife_apk !== "missing" ||
-          s.carlife_native !== "missing" || s.binder === "found") {
+      if (s.jar !== "missing" || s.binder === "found") {
         title = "已取消模块部署";
-        message = "仍检测到组件或服务，请检查其他模块、系统内置文件或现有安装。";
+        message = "仍检测到 JAR 或车联服务，请检查系统内置文件和其他模块。";
         tone = "warn";
       }
-    } else if (s.apk === "match" && s.jar === "match" && s.binder === "found" &&
-               s.package === "installed" && s.system_app === "yes" &&
-               s.carlife_apk === "match" && s.carlife_package === "installed" &&
-               s.carlife_system_app === "yes" && s.carlife_native === "match" &&
-               s.carlife_compatible === "yes" &&
+    } else if (carwithReady && carlifeReady && s.jar === "match" && s.binder === "found" &&
                (s.mount_backend !== "apatch_overlay" || s.overlay_state === "active")) {
       title = "基础服务就绪";
-      message = "CarWith、CarLife 已安装，车联服务已注册。";
+      message = "CarWith、CarLife 已作为普通应用安装，车联服务已注册。";
       tone = "good";
+    } else if (s.jar === "match" && s.apps_result === "APPS_INSTALLING") {
+      title = "正在安装普通应用";
+      message = "安装完成后刷新状态。";
     } else {
       title = "部署尚未就绪";
-      message = "实际组件或服务检测未通过，请核对挂载后端和检测详情。";
+      message = s.apps_result && s.apps_result !== "OK"
+        ? explain(s.apps_result)
+        : "请检查应用和服务状态。已有其他版本或系统应用时，模块会保留现有安装。";
       tone = "error";
     }
     text("status-title", title);
@@ -161,22 +167,15 @@
     text("desired-label", s.desired === "on" ? "已开启" : "已关闭");
     $("reboot-row").hidden = s.reboot_required !== "yes";
     const fileLabels = { match: "文件匹配", different: "文件不匹配", missing: "未检测到" };
-    let apkLabel = fileLabels[s.apk] || "无法确认";
-    if (s.apk === "match" && s.system_app === "yes") apkLabel = "系统应用已识别";
-    else if (s.package === "installed" && s.system_app === "no") apkLabel = "仅用户应用";
-    text("apk-state", apkLabel, s.apk === "match" && s.system_app === "yes" ? "good" : "warn");
+    const appLabel = (state, kind, apk) => {
+      if (state === "missing") return "未安装";
+      if (kind === "system") return "检测到系统应用";
+      if (kind !== "user" || apk === "unknown") return "无法确认";
+      return apk === "match" ? "普通应用已安装" : "已保留其他版本";
+    };
+    text("apk-state", appLabel(s.package, s.app_kind, s.apk), carwithReady ? "good" : "warn");
     text("jar-state", fileLabels[s.jar] || "无法确认", s.jar === "match" ? "good" : "warn");
-    const carlifeReady = s.carlife_apk === "match" && s.carlife_package === "installed" &&
-      s.carlife_system_app === "yes" && s.carlife_native === "match" && s.carlife_compatible === "yes";
-    const carlifeLabel = carlifeReady ? "已安装"
-      : s.carlife_apk !== "match" ? fileLabels[s.carlife_apk]
-      : s.carlife_native !== "match" ? "原生库未就绪"
-      : s.carlife_package !== "installed" ? "待系统识别"
-      : s.carlife_system_app !== "yes" ? "仅用户应用"
-      : s.carlife_compatible === "no" ? "版本过低" : "版本待确认";
-    text("carlife-state", carlifeLabel || "无法确认", carlifeReady ? "good" : "warn");
-    text("carlife-version", s.carlife_version ? `${s.carlife_version} · 小米定制版` : "8.8.4 · 小米定制版");
-    text("carlife-native-detail", fileLabels[s.carlife_native] || "无法确认");
+    text("carlife-state", appLabel(s.carlife_package, s.carlife_app_kind, s.carlife_apk), carlifeReady ? "good" : "warn");
     const serviceReady = s.jar === "match" && s.binder === "found";
     text("binder-state", serviceReady ? "已注册" : s.jar !== "match" ? "JAR 未就绪" : ({ missing: "未注册", unknown: "无法确认" })[s.binder] || "无法确认", serviceReady ? "good" : "warn");
     text("manager-state", s.manager);
@@ -187,12 +186,12 @@
     text("rom-detail", s.rom);
     text("module-detail", ({ yes: "启用", disabled: "停用", removing: "待卸载" })[s.enabled] || s.enabled);
     text("backend-detail", ({ magisk: "Magisk",
-      apatch_overlay: "模块自带只读 OverlayFS（" + ({ active: "已挂载", partial: "部分挂载", missing: "未挂载", unknown: "无法确认" })[s.overlay_state] + "）",
+      apatch_overlay: "模块自带只读 OverlayFS（" + ({ active: "已挂载", missing: "未挂载", unknown: "无法确认" })[s.overlay_state] + "）",
       overlay_unsupported: "内核不支持只读挂载",
       unconfirmed: "尚未确认" })[s.mount_backend] || s.mount_backend);
     text("guard-detail", s.guard === "OK" ? "提前校验脚本完整" : explain(s.guard));
-    text("path-detail", s.package_paths || "未发现 com.miui.carlink");
-    text("carlife-path-detail", s.carlife_package_paths || "未发现 com.baidu.carlife.xiaomi");
+    text("path-detail", s.package_path || "未发现 com.miui.carlink");
+    text("carlife-path-detail", s.carlife_package_path || "未发现 com.baidu.carlife.xiaomi");
     text("module-version", `v${s.module_version}`);
     text("checked-at", new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }));
     controls();
@@ -213,15 +212,14 @@
     const enums = {
       desired: ["on", "off"], boot_choice: ["on", "off", "unknown"],
       enabled: ["yes", "disabled", "removing"], reboot_required: ["yes", "no"],
-      update_pending: ["yes", "no"], apk: ["match", "different", "missing"],
+      update_pending: ["yes", "no"], apk: ["match", "different", "missing", "unknown"],
       jar: ["match", "different", "missing"], package: ["installed", "missing", "unknown"],
-      carlife_apk: ["match", "different", "missing"], carlife_package: ["installed", "missing", "unknown"],
-      carlife_system_app: ["yes", "no", "unknown"],
-      carlife_native: ["match", "different", "missing"], carlife_compatible: ["yes", "no", "unknown"],
-      binder: ["found", "missing", "unknown"], system_app: ["yes", "no", "unknown"],
-      mount_conflict: ["yes", "no"], overlay_state: ["active", "partial", "missing", "unknown", "not_used"],
+      carlife_apk: ["match", "different", "missing", "unknown"], carlife_package: ["installed", "missing", "unknown"],
+      app_kind: ["user", "system", "unknown"], carlife_app_kind: ["user", "system", "unknown"],
+      binder: ["found", "missing", "unknown"],
+      mount_conflict: ["yes", "no"], overlay_state: ["active", "missing", "unknown", "not_used"],
     };
-    if (status.schema !== "1" || ["module_version", "compatibility", "payload", "guard", "manager", "backend_check"].some((key) => typeof status[key] !== "string") ||
+    if (status.schema !== "2" || ["module_version", "compatibility", "payload", "guard", "manager", "backend_check", "apps_result"].some((key) => typeof status[key] !== "string") ||
         Object.entries(enums).some(([key, values]) => !values.includes(status[key]))) {
       throw new Error("设备返回了无效状态");
     }
@@ -254,8 +252,8 @@
     const accepted = await confirm(
       action === "deploy" ? "部署 CarWith？" : "取消 CarWith 部署？",
       action === "deploy"
-        ? "将同时部署 CarWith、CarLife 组件和服务 JAR，重启后生效。"
-        : "重启后停止挂载这三个组件，本次已加载的服务会保留到重启。",
+        ? "重启后挂载服务 JAR，并将 CarWith、CarLife 安装为普通应用。"
+        : "重启后停止挂载服务 JAR，已安装的普通应用会保留。",
       action === "deploy" ? "确认部署" : "确认取消部署"
     );
     if (!accepted) return;

@@ -3,13 +3,12 @@
 import argparse
 import hashlib
 import json
-import lzma
 import shutil
 import stat
-import subprocess
-import sys
+import tempfile
 import zipfile
 from pathlib import Path
+from build_carwith_overlay import JAR_SHA, JAR_SOURCE, build_layer
 from prepare_carlife_payload import CARLIFE_SHA, CARLIFE_TARGET, MODULE, ROOT, SOURCE as CARLIFE_SOURCE, prepare
 
 COMPONENTS = ROOT / "payloads"
@@ -17,14 +16,11 @@ OUT_DIR = ROOT / "dist"
 VERSION = dict(line.split("=", 1) for line in (MODULE / "module.prop").read_text().splitlines())["version"]
 STEM = f"CarWith_mondrian_EEA_OS3.0.2.0_v{VERSION}"
 PAYLOADS = {
-    "system/product/app/CarWith/CarWith.apk": (
-        COMPONENTS / "CarWith_3.7.3-20251021.apk",
-        "081ac798b3a114f14e602b2cb1c5c691ff2cb47009c1a6ba4eebbb4e87caeb2f",
+    "apps/CarWith.apk": (
+        COMPONENTS / "CarWith_4.0.23-20261016.apk",
+        "23bc945cdca484e8a5e52325ccfa33b91dcd09b540000ee994fc9799b4d1b54d",
     ),
-    "system/system_ext/framework/miui.car.server.jar": (
-        COMPONENTS / "miui.car.server.jar",
-        "292e38490c907831a0cfde59db383418da34b32d0d102a52ca6ce98e190285f3",
-    ),
+    "framework/miui.car.server.jar": (JAR_SOURCE, JAR_SHA),
     CARLIFE_TARGET: (CARLIFE_SOURCE, CARLIFE_SHA),
 }
 CORE_HASHES = {
@@ -41,10 +37,10 @@ PINNED_SOURCES = {
 # Explicit lists keep local notes, device scripts and temporary files out of releases.
 RUNTIME_FILES = (
     "action.sh", "boot-guard.sh", "control.sh", "customize.sh", "lib.sh",
-    "module.prop", "post-mount.sh", "skip_mount", "uninstall.sh",
+    "module.prop", "post-mount.sh", "service.sh", "skip_mount", "uninstall.sh",
     "META-INF/com/google/android/update-binary",
     "META-INF/com/google/android/updater-script",
-    "carlife-native.sha256", "LICENSE", "THIRD_PARTY_NOTICES.md",
+    "LICENSE", "THIRD_PARTY_NOTICES.md",
     "licenses/Magisk-GPL-3.0.txt", "licenses/Lucide-ISC.txt",
     "webroot/app.js", "webroot/config.json", "webroot/index.html",
     "webroot/style.css", "webroot/assets/carwith.png", "webroot/assets/icons.svg",
@@ -60,15 +56,11 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def copy_verified(source, dest, expected):
+def read_verified(source, expected):
     data = source.read_bytes()
     if digest(data) != expected:
         raise ValueError(f"Input hash mismatch: {source}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if not dest.exists() or dest.read_bytes() != data:
-        shutil.copyfile(source, dest)
-    if digest(dest.read_bytes()) != expected:
-        raise ValueError(f"Copied payload mismatch: {dest}")
+    return data
 
 
 def normalized(path):
@@ -79,41 +71,8 @@ def normalized(path):
     return data
 
 
-def pack_payload(image):
-    path = MODULE / "carwith-layer.img.xz"
-    if path.exists():
-        try:
-            if lzma.decompress(path.read_bytes(), format=lzma.FORMAT_XZ, memlimit=65 * 1024 * 1024) != image:
-                raise ValueError("Cached image mismatch")
-            return path.read_bytes()
-        except (OSError, ValueError, lzma.LZMAError):
-            pass
-    # Both managers' BusyBox decoders cap the dictionary at 64 MiB.
-    filters = [{"id": lzma.FILTER_LZMA2, "preset": 6, "dict_size": 64 * 1024 * 1024}]
-    path.write_bytes(lzma.compress(image, check=lzma.CHECK_CRC32, filters=filters))
-    assert lzma.decompress(path.read_bytes()) == image
-    return path.read_bytes()
-
-
-def payload_extent_map(contents):
-    image = contents["carwith-layer.img"]
-    lines = []
-    for name, data in sorted(contents.items()):
-        if name == "carwith-layer.img":
-            continue
-        # This fixed, uncompressed EROFS layout has a block-aligned body and
-        # an optional inline tail. Locate and verify both before shipping offsets.
-        blocks, tail_size = divmod(len(data), 4096)
-        body = data[:blocks * 4096]
-        tail = data[blocks * 4096:]
-        body_offset = image.find(body) if body else 0
-        tail_offset = image.find(tail) if tail else 0
-        if body_offset < 0 or body_offset % 4096 or tail_offset < 0:
-            raise ValueError(f"Unsupported image layout: {name}")
-        if image[body_offset:body_offset + len(body)] + image[tail_offset:tail_offset + tail_size] != data:
-            raise ValueError(f"Image extent mismatch: {name}")
-        lines.append(f"{body_offset // 4096} {blocks} {tail_offset} {tail_size} {name}\n")
-    return "".join(lines).encode("ascii")
+def checksums(contents):
+    return "".join(f"{digest(data)}  {name}\n" for name, data in sorted(contents.items())).encode("ascii")
 
 
 def write_archive(path, contents):
@@ -124,7 +83,7 @@ def write_archive(path, contents):
             info.create_system = 3
             mode = 0o755 if name.endswith(".sh") or name.endswith("/update-binary") else 0o644
             info.external_attr = (stat.S_IFREG | mode) << 16
-            info.compress_type = zipfile.ZIP_STORED if name.endswith(".xz") else zipfile.ZIP_DEFLATED
+            info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data, compresslevel=9)
     with zipfile.ZipFile(path) as archive:
         assert archive.testzip() is None
@@ -141,14 +100,11 @@ def write_archive(path, contents):
 
 
 def build_source():
-    names = (*RUNTIME_FILES, "README.md", ".gitignore", ".gitattributes")
+    names = (*RUNTIME_FILES, "README.md", "carlife-native.sha256", ".gitignore", ".gitattributes")
     contents = {name: normalized(MODULE / name) for name in names}
     contents.update({f"tools/{name}": normalized(ROOT / "tools" / name) for name in BUILD_FILES})
     for source, expected in PAYLOADS.values():
-        data = source.read_bytes()
-        if digest(data) != expected:
-            raise ValueError(f"Source package input hash mismatch: {source}")
-        contents[f"payloads/{source.name}"] = data
+        contents[f"payloads/{source.name}"] = read_verified(source, expected)
     return write_archive(OUT_DIR / f"{STEM}_source.zip", contents)
 
 
@@ -165,78 +121,56 @@ def main():
     if args.source_only:
         print(json.dumps(build_source(), indent=2))
         return
-    for target, (source, sha) in PAYLOADS.items():
-        copy_verified(source, MODULE / target, sha)
     native, carlife = prepare()
-    subprocess.run([sys.executable, str(ROOT / "tools/build_carwith_overlay.py")], check=True)
-    payload_contents = {
-        name: (MODULE / name).read_bytes()
-        for name in ("carwith-layer.img", *PAYLOADS, *native)
-    }
-    for name, (_, sha) in PAYLOADS.items():
-        assert digest(payload_contents[name]) == sha
-    for name, sha in native.items():
-        assert digest(payload_contents[name]) == sha
-    packed = pack_payload(payload_contents["carwith-layer.img"])
-    extent_map = payload_extent_map(payload_contents)
-    packed_sha = digest(packed)
-    packed_checksum = (
-        f"{packed_sha}  carwith-layer.img.xz\n"
-        f"{digest(extent_map)}  payload.map\n"
-    ).encode("ascii")
-    (MODULE / "payload.sha256").write_bytes(packed_checksum)
-    (MODULE / "payload.map").write_bytes(extent_map)
+    payload_contents = {name: read_verified(source, sha) for name, (source, sha) in PAYLOADS.items()}
+    with tempfile.TemporaryDirectory(prefix="cw-release-") as temporary:
+        layer = build_layer(Path(temporary) / "carwith-layer.img")
+    layer_sha = digest(layer)
+    payload_contents["carwith-layer.img"] = layer
+    payload_contents["carwith-layer.sha256"] = f"{layer_sha}\n".encode("ascii")
     manifest = {
         "module_id": "carwith_mondrian_eea",
         "module_version": VERSION,
-        "created": "2026-10-30",
         "default_deployment": "off",
         "modified_or_resigned": False,
-        "apatch_mount": "Read-only EROFS and OverlayFS with relative lower paths; staging mount detached after setup; skip_mount always set.",
-        "layer_sha256": digest((MODULE / "carwith-layer.img").read_bytes()),
-        "packaging": {
-            "format": "xz-image-with-verified-extents",
-            "dictionary_bytes": 64 * 1024 * 1024,
-            "sha256": packed_sha,
-            "extent_map_sha256": digest(extent_map),
-            "unpacked_bytes": sum(map(len, payload_contents.values())),
-            "unpacked_files": len(payload_contents),
-        },
-        "source_rom": "mondrian_images_OS3.0.8.0.VMNCNXM_20260601.0000.00_15.0_cn_dd8b3061a3.tgz",
-        "source_rom_sha256": "bdf0e0889fb4722f15862eaedf1e6e15a4bb84a4cdaf029ebedc3a512922c668",
+        "apatch_mount": "JAR-only read-only EROFS + OverlayFS; no system directory in the installed module.",
+        "layer_sha256": layer_sha,
+        "app_installation": "Original APKs installed by Android Package Manager as user apps for user 0.",
+        "jar_source_rom": "mondrian_images_OS3.0.8.0.VMNCNXM_20260601.0000.00_15.0_cn_dd8b3061a3.tgz",
+        "jar_source_rom_sha256": "bdf0e0889fb4722f15862eaedf1e6e15a4bb84a4cdaf029ebedc3a512922c668",
         "target_rom": "mondrian_eea_global_images_OS3.0.2.0.VMNEUXM_20260319.0000.00_15.0_eea_b3e48db574.tgz",
         "target_rom_sha256": "43f6b6c97db407304ee711d116f231435e65c3aaef92e2bd91f63fdc7964050d",
         "target_core_sha256": CORE_HASHES,
+        "carwith": {
+            "package": "com.miui.carlink",
+            "version_name": "4.0.23-20261016",
+            "version_code": 104000023,
+            "source_kind": "Original signed APK from an existing installation on the target mondrian EEA.",
+            "signer_certificate_sha256": "c9009d01ebf9f5d0302bc71b2fe9aa9a47a432bba17308a3111b75d7b2149025",
+        },
         "carlife": carlife,
         "files": [
-            {"path": path, "sha256": sha, "size": (MODULE / path).stat().st_size}
+            {"path": path, "sha256": sha, "size": len(payload_contents[path])}
             for path, (_, sha) in PAYLOADS.items()
         ],
-        "native_files": [
-            {"path": path, "sha256": sha, "size": (MODULE / path).stat().st_size}
+        "carlife_apk_native_entries": [
+            {"path": path, "sha256": sha}
             for path, sha in native.items()
         ],
         "validation_scope": "Host checks only for this release; device and head-unit validation pending.",
     }
-    (MODULE / "payload-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    contents = {
-        name: normalized(MODULE / name)
-        for name in (*RUNTIME_FILES, "payload-manifest.json")
-    }
-    contents["carwith-layer.img.xz"] = packed
-    contents["payload.map"] = extent_map
-    contents["payload.sha256"] = packed_checksum
-    contents["SHA256SUMS.txt"] = "".join(
-        f"{digest(data)}  {name}\n" for name, data in sorted(contents.items())
-    ).encode("ascii")
-    (MODULE / "SHA256SUMS.txt").write_bytes(contents["SHA256SUMS.txt"])
+    contents = {name: normalized(MODULE / name) for name in RUNTIME_FILES}
+    contents.update(payload_contents)
+    contents["payload-manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
+    contents["payload.sha256"] = checksums(payload_contents)
+    contents["SHA256SUMS.txt"] = checksums(contents)
     install = write_archive(OUT_DIR / f"{STEM}_Magisk_APatch_WebUI.zip", contents)
     source = build_source()
     shutil.copyfile(MODULE / "README.md", OUT_DIR / "CarWith_Module_使用说明.md")
     report = {
         "install": install, "source": source,
         "payloads_verified": True, "carlife_native_entries_verified": len(native),
-        "packed_payload_files_verified": len(payload_contents),
+        "jar_only_layer_sha256": layer_sha,
         "archive_checksums_verified": True, "default_deployment": "off", "device_tested": False,
     }
     (OUT_DIR / f"{STEM}_verification.json").write_text(
