@@ -33,6 +33,16 @@ pm() {
   local package="${@: -1}" data size installed
   # Model Binder rejecting file descriptors that point into the module state.
   [ -p /dev/stderr ] || { echo "Failure calling service package: Failed transaction" >&2; return 2; }
+  if [ "$1" = grant ]; then
+    [ "$*" = "grant --user 0 $CW_CARWITH_PACKAGE $CW_CARWITH_SECURE_SETTINGS" ] || return 1
+    echo "$*" >> "$fixture/pm-grants"
+    case "${FAKE_GRANT:-success}" in
+      fail) echo "Permission denied by fixture" >&2; return 1 ;;
+      ignored) return 0 ;;
+    esac
+    touch "$fixture/carwith-granted"
+    return
+  fi
   if [ "$1" = install ]; then
     [ "$#" = 6 ] && [ "$1 $2 $3 $5" = "install --user 0 -S" ] || {
       echo "Error: unexpected install arguments: $*" >&2
@@ -82,6 +92,15 @@ pm() {
       *) return 1 ;;
     esac
   fi
+}
+dumpsys() {
+  [ "$*" = "permissionmgr --package $CW_CARWITH_PACKAGE" ] && [ -p /dev/stderr ] || return 1
+  printf 'App ID: 12345\n  User: 0\n    Permissions:\n'
+  if [ -f "$fixture/carwith-granted" ]; then
+    printf '      %s: granted=true, flags=[RUNTIME_GRANTED]\n' "$CW_CARWITH_SECURE_SETTINGS"
+  fi
+  # Another user's grant must never be mistaken for user 0's.
+  printf '  User: 10\n    Permissions:\n      %s: granted=true, flags=[RUNTIME_GRANTED]\n' "$CW_CARWITH_SECURE_SETTINGS"
 }
 sleep() { :; }
 getenforce() { echo Enforcing; }
@@ -144,6 +163,7 @@ ok "target and original payload hashes"
 cw_guard
 cw_install_apps
 [ ! -e "$fixture/pm-installs" ]
+[ ! -e "$fixture/pm-grants" ]
 assert_status reboot_required no
 assert_status desired off
 assert_status package missing
@@ -174,6 +194,7 @@ if FAIL_INSTALL="$CW_CARLIFE_PACKAGE" cw_install_apps > "$fixture/apps.log" 2>&1
 assert_status apps_result CARLIFE_INSTALL_FAILED
 assert_status carlife_package missing
 assert_status apk match
+assert_status carwith_permission granted
 grep -F "$CW_CARLIFE_PACKAGE: install failed" "$fixture/apps.log"
 grep -F 'Failure [INSTALL_FAILED_TEST]' "$fixture/apps.log"
 ok "CarLife install failure records PM output and still allows CarWith to install"
@@ -193,7 +214,20 @@ cp "$fixture/status.json" "$fixture/running-status.json"
 [ "$(wc -l < "$fixture/pm-installs")" = 3 ]
 cw_install_apps
 [ "$(wc -l < "$fixture/pm-installs")" = 3 ]
+[ "$(wc -l < "$fixture/pm-grants")" = 1 ]
 ok "both signed APKs install as ordinary apps and repeated boots do not reinstall"
+rm "$fixture/carwith-granted"
+if FAKE_GRANT=fail cw_install_apps > "$fixture/apps.log" 2>&1; then echo "Failed grant accepted" >&2; exit 1; fi
+assert_status apps_result CARWITH_PERMISSION_FAILED
+assert_status carwith_permission missing
+grep -F 'Permission denied by fixture' "$fixture/apps.log"
+if FAKE_GRANT=ignored cw_install_apps > "$fixture/apps.log" 2>&1; then echo "Unverified grant accepted" >&2; exit 1; fi
+assert_status apps_result CARWITH_PERMISSION_FAILED
+assert_status carwith_permission missing
+cw_install_apps
+assert_status apps_result OK
+assert_status carwith_permission granted
+ok "permission denial and silent failure block readiness until the grant is verified"
 if SYSTEM_PACKAGE="$CW_CARLIFE_PACKAGE" cw_install_apps; then echo "System app accepted" >&2; exit 1; fi
 SYSTEM_PACKAGE="$CW_CARLIFE_PACKAGE" assert_status carlife_app_kind system
 apk="$CW_SYSTEM/data/app/~~base=/$CW_CARWITH_PACKAGE/base.apk"
@@ -202,6 +236,7 @@ if cw_install_apps; then echo "Other version accepted as bundled" >&2; exit 1; f
 assert_status apk different
 [ "$(cat "$apk")" = other ]
 [ "$(wc -l < "$fixture/pm-installs")" = 3 ]
+[ "$(wc -l < "$fixture/pm-grants")" = 4 ]
 ok "system and different user installations are preserved"
 cp "$CW_MODDIR/apps/CarWith.apk" "$apk"
 carlife="$CW_SYSTEM/data/app/~~base=/$CW_CARLIFE_PACKAGE/base.apk"

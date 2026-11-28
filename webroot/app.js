@@ -34,6 +34,7 @@
     JAR_NOT_MOUNTED: "未检测到已挂载的服务 JAR",
     CARLIFE_INSTALL_FAILED: "CarLife 安装或校验失败，请查看 state/apps.log",
     CARWITH_INSTALL_FAILED: "CarWith 安装或校验失败，请查看 state/apps.log",
+    CARWITH_PERMISSION_FAILED: "CarWith 写入系统安全设置的权限未就绪，请查看 state/apps.log",
     APPS_INSTALL_FAILED: "普通应用安装或校验未通过，请查看组件状态和 state/apps.log",
   };
   let current = null;
@@ -93,7 +94,8 @@
     $("deployment-toggle").disabled = busy || !connected || (current.desired === "off" && !canDeploy);
     $("deployment-toggle").setAttribute("aria-checked", String(!!current && current.desired === "on"));
     document.querySelector("main").setAttribute("aria-busy", String(busy));
-    $("open").disabled = busy || !connected || current.package !== "installed";
+    $("open").disabled = busy || !connected || current.package !== "installed" ||
+      (current.app_kind === "user" && current.apk === "match" && current.carwith_permission !== "granted");
     $("reboot").disabled = busy || !connected;
   }
 
@@ -139,14 +141,18 @@
         message = "仍检测到 JAR 或车联服务，请检查系统内置文件和其他模块。";
         tone = "warn";
       }
+    } else if (s.jar === "match" && s.apps_result === "APPS_INSTALLING") {
+      title = "正在安装普通应用";
+      message = "模块会在安装后检查 CarWith 权限。";
+    } else if (carwithReady && s.carwith_permission !== "granted") {
+      title = "CarWith 权限未就绪";
+      message = explain("CARWITH_PERMISSION_FAILED");
+      tone = "error";
     } else if (carwithReady && carlifeReady && s.jar === "match" && s.binder === "found" &&
                (s.mount_backend !== "apatch_overlay" || s.overlay_state === "active")) {
       title = "基础服务就绪";
       message = "CarWith、CarLife 已作为普通应用安装，车联服务已注册。";
       tone = "good";
-    } else if (s.jar === "match" && s.apps_result === "APPS_INSTALLING") {
-      title = "正在安装普通应用";
-      message = "安装完成后刷新状态。";
     } else {
       title = "部署尚未就绪";
       message = s.apps_result && s.apps_result !== "OK"
@@ -216,6 +222,7 @@
       jar: ["match", "different", "missing"], package: ["installed", "missing", "unknown"],
       carlife_apk: ["match", "different", "missing", "unknown"], carlife_package: ["installed", "missing", "unknown"],
       app_kind: ["user", "system", "unknown"], carlife_app_kind: ["user", "system", "unknown"],
+      carwith_permission: ["granted", "missing", "unknown"],
       binder: ["found", "missing", "unknown"],
       mount_conflict: ["yes", "no"], overlay_state: ["active", "missing", "unknown", "not_used"],
     };

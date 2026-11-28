@@ -15,7 +15,7 @@ const initial = {
   compatibility: "OK", payload: "OK", guard: "OK", guard_reason: "",
   enabled: "yes", update_pending: "no", desired: "off", boot_choice: "off",
   reboot_required: "no", apk: "missing", jar: "missing", package: "missing",
-  app_kind: "unknown", package_path: "", binder: "missing", selinux: "Enforcing",
+  app_kind: "unknown", package_path: "", carwith_permission: "unknown", binder: "missing", selinux: "Enforcing",
   carlife_apk: "missing", carlife_package: "missing", carlife_app_kind: "unknown",
   carlife_package_path: "", apps_result: "",
 };
@@ -94,7 +94,7 @@ async function main() {
     }
     await update({
       desired: "on", boot_choice: "on", reboot_required: "no", apk: "match", jar: "match",
-      binder: "found", package: "installed", app_kind: "user",
+      binder: "found", package: "installed", app_kind: "user", carwith_permission: "granted",
       package_path: "/data/app/CarWith/base.apk",
       carlife_apk: "match", carlife_package: "installed", carlife_app_kind: "user",
       carlife_package_path: "/data/app/CarLife/base.apk", apps_result: "OK",
@@ -146,11 +146,16 @@ async function main() {
     assert.match(await page.locator("#backend-detail").textContent(), /OverlayFS/);
     assert.equal(await page.locator("#notice").isHidden(), true);
     await update({ desired: "on", boot_choice: "on", apk: "match", jar: "match",
-      binder: "found", package: "installed", app_kind: "user",
+      binder: "found", package: "installed", app_kind: "user", carwith_permission: "granted",
       carlife_apk: "match", carlife_package: "installed", carlife_app_kind: "user" }, "部署尚未就绪");
     await update({ overlay_state: "active" }, "基础服务就绪");
     await page.screenshot({ path: path.join(evidence, "webui-mobile-native-overlay.png"), fullPage: true });
     results.push("native read-only overlay requires actual init mounts for readiness");
+    await update({ carwith_permission: "missing", apps_result: "CARWITH_PERMISSION_FAILED" }, "CarWith 权限未就绪");
+    assert.equal(await page.locator("#open").isDisabled(), true);
+    await update({ carwith_permission: "granted", apps_result: "OK" }, "基础服务就绪");
+    assert.equal(await page.locator("#open").isEnabled(), true);
+    results.push("missing CarWith permission blocks readiness and the connection settings shortcut");
     await update({ carlife_package: "missing", apps_result: "APPS_INSTALLING" }, "正在安装普通应用");
     await update({ apps_result: "APPS_INSTALL_FAILED" }, "部署尚未就绪");
     assert.match(await page.locator("#status-message").textContent(), /apps.log/);

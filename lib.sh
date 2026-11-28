@@ -9,6 +9,7 @@ CW_JAR_SHA=292e38490c907831a0cfde59db383418da34b32d0d102a52ca6ce98e190285f3
 CW_CARLIFE_SHA=9d0b7eee4b1a27eda01fb16051cdfe036cb6a5a73bad9294cade1bb725aab82f
 CW_CARLIFE_PREVIOUS_SHA=00df4aaacbbc5837f3a0ef17fc55dfabf038596dd27b652cfb23c9722770a994
 CW_CARWITH_PACKAGE=com.miui.carlink
+CW_CARWITH_SECURE_SETTINGS=android.permission.WRITE_SECURE_SETTINGS
 CW_CARLIFE_PACKAGE=com.baidu.carlife.xiaomi
 CW_FILESYSTEMS=/proc/filesystems
 CW_MOUNTINFO=/proc/1/mountinfo
@@ -369,6 +370,39 @@ cw_install_app() {
   return 1
 }
 
+cw_carwith_permission() {
+  local permissions
+  if ! permissions=$(dumpsys permissionmgr --package "$CW_CARWITH_PACKAGE" 2>&1); then
+    echo unknown
+    return
+  fi
+  printf '%s\n' "$permissions" | awk -v permission="$CW_CARWITH_SECURE_SETTINGS:" '
+    $1 == "User:" { owner = ($2 == "0"); in_permissions = 0 }
+    owner && $1 == "Permissions:" { found = in_permissions = 1 }
+    in_permissions && $1 == permission && $2 == "granted=true," { granted = 1 }
+    END { print granted ? "granted" : (found ? "missing" : "unknown") }'
+}
+
+cw_grant_carwith_permission() {
+  local permission output
+  cw_apps_requested || return 1
+  permission=$(cw_carwith_permission)
+  case "$permission" in
+    granted) return 0 ;;
+    missing) ;;
+    *) printf '%s: cannot read %s\n' "$CW_CARWITH_PACKAGE" "$CW_CARWITH_SECURE_SETTINGS" >&2; return 1 ;;
+  esac
+  if ! output=$(pm grant --user 0 "$CW_CARWITH_PACKAGE" "$CW_CARWITH_SECURE_SETTINGS" 2>&1); then
+    printf '%s: permission grant failed\n%s\n' "$CW_CARWITH_PACKAGE" "$output" >&2
+    return 1
+  fi
+  if [ "$(cw_carwith_permission)" != granted ]; then
+    printf '%s: could not verify %s after grant\n' "$CW_CARWITH_PACKAGE" "$CW_CARWITH_SECURE_SETTINGS" >&2
+    return 1
+  fi
+  printf '%s: %s granted\n' "$CW_CARWITH_PACKAGE" "$CW_CARWITH_SECURE_SETTINGS"
+}
+
 cw_install_apps() {
   local remaining=90 carlife_result=OK carwith_result=OK
   cw_apps_requested || return 0
@@ -389,7 +423,12 @@ cw_install_apps() {
     }
   cw_write_state apps_result APPS_INSTALLING || return 1
   cw_install_app "$CW_CARLIFE_PACKAGE" "$CW_CARLIFE" "$CW_CARLIFE_SHA" || carlife_result=CARLIFE_INSTALL_FAILED
-  cw_install_app "$CW_CARWITH_PACKAGE" "$CW_APK" "$CW_APK_SHA" || carwith_result=CARWITH_INSTALL_FAILED
+  if ! cw_install_app "$CW_CARWITH_PACKAGE" "$CW_APK" "$CW_APK_SHA"; then
+    carwith_result=CARWITH_INSTALL_FAILED
+  elif ! cw_grant_carwith_permission; then
+    cw_write_state apps_result CARWITH_PERMISSION_FAILED
+    return 1
+  fi
   if [ "$carlife_result" != OK ] || [ "$carwith_result" != OK ]; then
     if [ "$carwith_result" = OK ]; then
       cw_write_state apps_result "$carlife_result"
@@ -409,6 +448,7 @@ cw_status() {
   local apk_state jar_state service_state pkg_state pkg_path service_output app_kind apps_result
   local backend_error backend conflict overlay_state
   local carlife_state carlife_pkg carlife_path carlife_kind
+  local carwith_permission=unknown
   rom_error=OK
   cw_check_rom || rom_error=$CW_ERROR
   payload_error=OK
@@ -447,6 +487,9 @@ cw_status() {
   esac
   cw_package_info "$CW_CARWITH_PACKAGE" "$CW_APK_SHA" 2>/dev/null || :
   pkg_state=$CW_PACKAGE pkg_path=$CW_PACKAGE_PATH app_kind=$CW_PACKAGE_KIND apk_state=$CW_PACKAGE_APK
+  if [ "$app_kind" = user ] && [ "$apk_state" = match ]; then
+    carwith_permission=$(cw_carwith_permission)
+  fi
   cw_package_info "$CW_CARLIFE_PACKAGE" "$CW_CARLIFE_SHA" 2>/dev/null || :
   carlife_pkg=$CW_PACKAGE carlife_path=$CW_PACKAGE_PATH carlife_kind=$CW_PACKAGE_KIND carlife_state=$CW_PACKAGE_APK
   backend=$(cw_backend)
@@ -482,6 +525,7 @@ cw_status() {
   cw_field package "$pkg_state"
   cw_field app_kind "$app_kind"
   cw_field package_path "$pkg_path"
+  cw_field carwith_permission "$carwith_permission"
   cw_field carlife_apk "$carlife_state"
   cw_field carlife_package "$carlife_pkg"
   cw_field carlife_app_kind "$carlife_kind"
