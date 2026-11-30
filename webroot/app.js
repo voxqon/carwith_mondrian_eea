@@ -18,6 +18,7 @@
     APK_CORRUPT: "模块内的 CarWith APK 校验失败",
     JAR_CORRUPT: "模块内的服务 JAR 校验失败",
     CARLIFE_CORRUPT: "模块内的 CarLife 组件校验失败",
+    CARLIFE_LIBS_CORRUPT: "CarLife 原生文件校验失败",
     GUARD_MISSING: "提前启动校验脚本缺失或被修改，请重装模块",
     MODULE_DISABLED: "模块已在 Root 管理器中停用",
     MODULE_REMOVING: "模块已安排卸载",
@@ -31,11 +32,10 @@
     OVERLAY_MOUNT_FAILED: "启动挂载失败，已撤销部署，请查看 state/mount.log",
     TARGET_ALREADY_PRESENT: "目标位置已存在组件，请先处理其他模块或系统内置版本",
     BOOT_STAGE_REQUIRED: "挂载只能在系统启动阶段执行",
-    JAR_NOT_MOUNTED: "未检测到已挂载的服务 JAR",
-    CARLIFE_INSTALL_FAILED: "CarLife 安装或校验失败，请查看 state/apps.log",
-    CARWITH_INSTALL_FAILED: "CarWith 安装或校验失败，请查看 state/apps.log",
+    CARLIFE_INSTALL_FAILED: "CarLife 系统应用校验失败，请查看 state/apps.log",
+    CARWITH_INSTALL_FAILED: "CarWith 系统应用校验失败，请查看 state/apps.log",
     CARWITH_PERMISSION_FAILED: "CarWith 写入系统安全设置的权限未就绪，请查看 state/apps.log",
-    APPS_INSTALL_FAILED: "普通应用安装或校验未通过，请查看组件状态和 state/apps.log",
+    CARWITH_DISPLAY_PERMISSION_FAILED: "CarWith 缺少安全投屏权限，请查看 state/apps.log",
   };
   let current = null;
   let busy = false;
@@ -95,15 +95,16 @@
     $("deployment-toggle").setAttribute("aria-checked", String(!!current && current.desired === "on"));
     document.querySelector("main").setAttribute("aria-busy", String(busy));
     $("open").disabled = busy || !connected || current.package !== "installed" ||
-      (current.app_kind === "user" && current.apk === "match" && current.carwith_permission !== "granted");
+      current.app_kind !== "system" || current.apk !== "match" ||
+      current.carwith_permission !== "granted" || current.carwith_display_permission !== "granted";
     $("reboot").disabled = busy || !connected;
   }
 
   function render(s) {
     current = s;
-    const carwithReady = s.package === "installed" && s.app_kind === "user" && s.apk === "match";
+    const carwithReady = s.package === "installed" && s.app_kind === "system" && s.apk === "match";
     const carlifeReady = s.carlife_package === "installed" &&
-      s.carlife_app_kind === "user" && s.carlife_apk === "match";
+      s.carlife_app_kind === "system" && s.carlife_apk === "match";
     let title, message, tone = "warn";
     if (s.compatibility !== "OK") {
       title = "系统不匹配";
@@ -111,7 +112,7 @@
       tone = "error";
     } else if (s.update_pending === "yes") {
       title = "安装待重启";
-      message = "重启完成模块安装后，再选择是否部署。";
+      message = "重启后会应用新版模块的部署设置。";
     } else if (s.enabled !== "yes") {
       title = s.enabled === "disabled" ? "模块已停用" : "模块待卸载";
       message = "部署开关受 Root 管理器中的模块状态控制。";
@@ -130,34 +131,31 @@
     } else if (s.reboot_required === "yes") {
       title = s.desired === "on" ? "等待重启部署" : "等待重启撤销";
       message = s.desired === "on"
-        ? "重启时挂载服务 JAR，系统启动后安装两个普通应用。"
-        : "重启后停止挂载服务 JAR，已安装的普通应用会保留。";
+        ? "重启时挂载服务 JAR，系统会加载 CarWith 和 CarLife。"
+        : "重启后停止挂载服务 JAR 和两个系统应用。";
     } else if (s.desired === "off") {
       title = "未部署";
-      message = "服务 JAR 未部署，已安装的普通应用会保留。";
+      message = "模块未挂载服务 JAR 和两个系统应用。";
       tone = "neutral";
       if (s.jar !== "missing" || s.binder === "found") {
         title = "已取消模块部署";
         message = "仍检测到 JAR 或车联服务，请检查系统内置文件和其他模块。";
         tone = "warn";
       }
-    } else if (s.jar === "match" && s.apps_result === "APPS_INSTALLING") {
-      title = "正在安装普通应用";
-      message = "模块会在安装后检查 CarWith 权限。";
-    } else if (carwithReady && s.carwith_permission !== "granted") {
+    } else if (carwithReady && (s.carwith_display_permission !== "granted" || s.carwith_permission !== "granted")) {
       title = "CarWith 权限未就绪";
-      message = explain("CARWITH_PERMISSION_FAILED");
+      message = explain(s.carwith_display_permission === "granted" ? "CARWITH_PERMISSION_FAILED" : "CARWITH_DISPLAY_PERMISSION_FAILED");
       tone = "error";
-    } else if (carwithReady && carlifeReady && s.jar === "match" && s.binder === "found" &&
+    } else if (carwithReady && carlifeReady && s.apps_result === "OK" && s.jar === "match" && s.binder === "found" &&
                (s.mount_backend !== "apatch_overlay" || s.overlay_state === "active")) {
       title = "基础服务就绪";
-      message = "CarWith、CarLife 已作为普通应用安装，车联服务已注册。";
+      message = "两个系统应用已就绪，车联服务已注册。";
       tone = "good";
     } else {
       title = "部署尚未就绪";
       message = s.apps_result && s.apps_result !== "OK"
         ? explain(s.apps_result)
-        : "请检查应用和服务状态。已有其他版本或系统应用时，模块会保留现有安装。";
+        : "等待系统扫描应用和注册车联服务。启动完成后可刷新状态。";
       tone = "error";
     }
     text("status-title", title);
@@ -175,9 +173,9 @@
     const fileLabels = { match: "文件匹配", different: "文件不匹配", missing: "未检测到" };
     const appLabel = (state, kind, apk) => {
       if (state === "missing") return "未安装";
-      if (kind === "system") return "检测到系统应用";
-      if (kind !== "user" || apk === "unknown") return "无法确认";
-      return apk === "match" ? "普通应用已安装" : "已保留其他版本";
+      if (kind === "system") return apk === "match" ? "系统应用已安装" : "系统应用版本不匹配";
+      if (kind === "user") return "仍为普通应用";
+      return "无法确认";
     };
     text("apk-state", appLabel(s.package, s.app_kind, s.apk), carwithReady ? "good" : "warn");
     text("jar-state", fileLabels[s.jar] || "无法确认", s.jar === "match" ? "good" : "warn");
@@ -192,7 +190,7 @@
     text("rom-detail", s.rom);
     text("module-detail", ({ yes: "启用", disabled: "停用", removing: "待卸载" })[s.enabled] || s.enabled);
     text("backend-detail", ({ magisk: "Magisk",
-      apatch_overlay: "模块自带只读 OverlayFS（" + ({ active: "已挂载", missing: "未挂载", unknown: "无法确认" })[s.overlay_state] + "）",
+      apatch_overlay: "模块自带只读 OverlayFS（" + ({ active: "已挂载", partial: "部分挂载", missing: "未挂载", unknown: "无法确认" })[s.overlay_state] + "）",
       overlay_unsupported: "内核不支持只读挂载",
       unconfirmed: "尚未确认" })[s.mount_backend] || s.mount_backend);
     text("guard-detail", s.guard === "OK" ? "提前校验脚本完整" : explain(s.guard));
@@ -223,10 +221,11 @@
       carlife_apk: ["match", "different", "missing", "unknown"], carlife_package: ["installed", "missing", "unknown"],
       app_kind: ["user", "system", "unknown"], carlife_app_kind: ["user", "system", "unknown"],
       carwith_permission: ["granted", "missing", "unknown"],
+      carwith_display_permission: ["granted", "missing", "unknown"],
       binder: ["found", "missing", "unknown"],
-      mount_conflict: ["yes", "no"], overlay_state: ["active", "missing", "unknown", "not_used"],
+      mount_conflict: ["yes", "no"], overlay_state: ["active", "partial", "missing", "unknown", "not_used"],
     };
-    if (status.schema !== "2" || ["module_version", "compatibility", "payload", "guard", "manager", "backend_check", "apps_result"].some((key) => typeof status[key] !== "string") ||
+    if (status.schema !== "3" || ["module_version", "compatibility", "payload", "guard", "manager", "backend_check", "apps_result"].some((key) => typeof status[key] !== "string") ||
         Object.entries(enums).some(([key, values]) => !values.includes(status[key]))) {
       throw new Error("设备返回了无效状态");
     }
@@ -259,8 +258,8 @@
     const accepted = await confirm(
       action === "deploy" ? "部署 CarWith？" : "取消 CarWith 部署？",
       action === "deploy"
-        ? "重启后挂载服务 JAR，并将 CarWith、CarLife 安装为普通应用。"
-        : "重启后停止挂载服务 JAR，已安装的普通应用会保留。",
+        ? "重启后加载服务 JAR、CarWith 和 CarLife。"
+        : "重启后停止挂载服务 JAR 和两个系统应用。",
       action === "deploy" ? "确认部署" : "确认取消部署"
     );
     if (!accepted) return;

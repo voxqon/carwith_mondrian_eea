@@ -9,8 +9,8 @@ CW_ADB="$fixture/adb"
 CW_SYSTEM="$fixture/os"
 CW_MODDIR="$CW_ADB/modules/$CW_ID"
 mkdir -p "$CW_MODDIR" "$CW_ADB/post-fs-data.d"
-cp -R "$3/apps" "$3/system" "$CW_MODDIR/"
-cp "$module"/*.sh "$module/module.prop" "$module/skip_mount" "$CW_MODDIR/"
+cp -R "$3/system" "$3/carlife-native.sha256" "$CW_MODDIR/"
+cp "$module"/*.sh "$module/module.prop" "$CW_MODDIR/"
 cp "$module/boot-guard.sh" "$CW_ADB/post-fs-data.d/${CW_ID}_guard.sh"
 chmod 755 "$CW_ADB/post-fs-data.d/${CW_ID}_guard.sh"
 
@@ -30,77 +30,34 @@ getprop() {
 cw_boot_id() { echo "${FAKE_BOOT:-boot-1}"; }
 service() { echo "Service MiuiCarService: ${FAKE_BINDER:-not found}"; }
 pm() {
-  local package="${@: -1}" data size installed
-  # Model Binder rejecting file descriptors that point into the module state.
-  [ -p /dev/stderr ] || { echo "Failure calling service package: Failed transaction" >&2; return 2; }
-  if [ "$1" = grant ]; then
-    [ "$*" = "grant --user 0 $CW_CARWITH_PACKAGE $CW_CARWITH_SECURE_SETTINGS" ] || return 1
-    echo "$*" >> "$fixture/pm-grants"
-    case "${FAKE_GRANT:-success}" in
-      fail) echo "Permission denied by fixture" >&2; return 1 ;;
-      ignored) return 0 ;;
-    esac
-    touch "$fixture/carwith-granted"
-    return
-  fi
-  if [ "$1" = install ]; then
-    [ "$#" = 6 ] && [ "$1 $2 $3 $5" = "install --user 0 -S" ] || {
-      echo "Error: unexpected install arguments: $*" >&2
-      return 1
-    }
-    data="$fixture/incoming.apk"
-    cat > "$data"
-    size=$(wc -c < "$data")
-    [ "$size" = "$6" ] || return 1
-    if cw_hash_matches "$data" "$CW_APK_SHA"; then
-      package=$CW_CARWITH_PACKAGE
-    elif cw_hash_matches "$data" "$CW_CARLIFE_SHA"; then
-      package=$CW_CARLIFE_PACKAGE
-    else
-      return 1
-    fi
-    printf '%s
-' "$package" >> "$fixture/pm-installs"
-    if [ "${FAIL_INSTALL:-}" = "$package" ]; then
-      echo "Failure [INSTALL_FAILED_TEST]" >&2
-      return 1
-    fi
-    installed="$CW_SYSTEM/data/app/~~base=/$package/base.apk"
-    case "$4" in
-      -R) [ ! -f "$installed" ] || return 1 ;;
-      -r)
-        [ "$package" = "$CW_CARLIFE_PACKAGE" ] &&
-          cw_hash_matches "$installed" "$CW_CARLIFE_PREVIOUS_SHA" || return 1
-        ;;
-      *) return 1 ;;
-    esac
-    mkdir -p "$CW_SYSTEM/data/app/~~base=/$package"
-    mv "$data" "$installed"
-  else
-    [ "${FAIL_PM:-no}" = no ] || return 1
-    [ "$1 $2" = "list packages" ] && [ "$4 $5" = "--user 0" ] || return 1
-    case "$3" in
-      -f)
-        echo "package:/data/app/similar/base.apk=$package.similar"
-        if [ -f "$CW_SYSTEM/data/app/~~base=/$package/base.apk" ]; then
-          echo "package:/data/app/~~base=/$package/base.apk=$package"
-        fi
-        ;;
-      -s)
-        [ "${SYSTEM_PACKAGE:-}" != "$package" ] || echo "package:$package"
-        ;;
-      *) return 1 ;;
-    esac
-  fi
+  local package="${@: -1}" path
+  # Only read-only queries are expected. Android scans the APKs during boot.
+  [ -p /dev/stderr ] && [ "${FAIL_PM:-no}" = no ] || return 1
+  [ "$1 $2" = "list packages" ] && [ "$4 $5" = "--user 0" ] || return 1
+  case "$package" in
+    "$CW_CARWITH_PACKAGE") path=/$CW_APK_PATH ;;
+    "$CW_CARLIFE_PACKAGE") path=/$CW_CARLIFE_PATH ;;
+    *) return 1 ;;
+  esac
+  if [ "${UPDATED_PACKAGE:-}" = "$package" ]; then path="/data/app/~~base=/$package/base.apk"; fi
+  [ -f "$CW_SYSTEM$path" ] || return 0
+  case "$3" in
+    -f) printf 'package:/data/app/similar/base.apk=%s.similar\npackage:%s=%s\n' "$package" "$path" "$package" ;;
+    -s) [ "${USER_PACKAGE:-}" = "$package" ] || echo "package:$package" ;;
+    *) return 1 ;;
+  esac
 }
 dumpsys() {
   [ "$*" = "permissionmgr --package $CW_CARWITH_PACKAGE" ] && [ -p /dev/stderr ] || return 1
   printf 'App ID: 12345\n  User: 0\n    Permissions:\n'
-  if [ -f "$fixture/carwith-granted" ]; then
-    printf '      %s: granted=true, flags=[RUNTIME_GRANTED]\n' "$CW_CARWITH_SECURE_SETTINGS"
+  if [ "${MISSING_PERMISSION:-}" != "$CW_CARWITH_SECURE_SETTINGS" ]; then
+    printf '      %s: granted=true, flags=[]\n' "$CW_CARWITH_SECURE_SETTINGS"
+  fi
+  if [ "${MISSING_PERMISSION:-}" != "$CW_CARWITH_SECURE_DISPLAY" ]; then
+    printf '      %s: granted=true, flags=[]\n' "$CW_CARWITH_SECURE_DISPLAY"
   fi
   # Another user's grant must never be mistaken for user 0's.
-  printf '  User: 10\n    Permissions:\n      %s: granted=true, flags=[RUNTIME_GRANTED]\n' "$CW_CARWITH_SECURE_SETTINGS"
+  printf '  User: 10\n    Permissions:\n      %s: granted=true, flags=[]\n' "$CW_CARWITH_SECURE_DISPLAY"
 }
 sleep() { :; }
 getenforce() { echo Enforcing; }
@@ -160,119 +117,68 @@ cw_check_rom
 cw_check_payload
 cw_check_hook
 ok "target and original payload hashes"
-cw_guard
-cw_install_apps
-[ ! -e "$fixture/pm-installs" ]
-[ ! -e "$fixture/pm-grants" ]
-assert_status reboot_required no
-assert_status desired off
-assert_status package missing
-ok "initial boot remains undeployed and does not install APKs"
-cw_deploy
 assert_status desired on
 assert_status reboot_required yes
-cw_install_apps
-[ ! -e "$fixture/pm-installs" ]
-ok "deploy waits for a guarded boot"
-cw_undeploy
-assert_status reboot_required no
-ok "undo before reboot restores prior choice"
-cw_deploy
-FAKE_BOOT=boot-2
 cw_guard
-if cw_install_apps; then echo "Installed without mounted JAR" >&2; exit 1; fi
-assert_status apps_result JAR_NOT_MOUNTED
-[ ! -e "$fixture/pm-installs" ]
-cp "$CW_MODDIR/system/system_ext/framework/miui.car.server.jar" "$CW_SYSTEM/system_ext/framework/"
-if FAKE_BOOT_COMPLETED=0 cw_install_apps; then echo "Incomplete boot accepted" >&2; exit 1; fi
+if cw_verify_apps; then echo "Accepted missing mounted files" >&2; exit 1; fi
+assert_status apps_result APK_CORRUPT
+cp -R "$CW_MODDIR/system/." "$CW_SYSTEM/"
+if FAKE_BOOT_COMPLETED=0 cw_verify_apps; then echo "Incomplete boot accepted" >&2; exit 1; fi
 assert_status apps_result BOOT_INCOMPLETE
-[ ! -e "$fixture/pm-installs" ]
-if FAIL_PM=yes cw_install_apps; then echo "Unavailable Package Manager accepted" >&2; exit 1; fi
-[ ! -e "$fixture/pm-installs" ]
-ok "JAR, complete boot and available Package Manager required"
-if FAIL_INSTALL="$CW_CARLIFE_PACKAGE" cw_install_apps > "$fixture/apps.log" 2>&1; then echo "Failed install accepted" >&2; exit 1; fi
-assert_status apps_result CARLIFE_INSTALL_FAILED
-assert_status carlife_package missing
-assert_status apk match
-assert_status carwith_permission granted
-grep -F "$CW_CARLIFE_PACKAGE: install failed" "$fixture/apps.log"
-grep -F 'Failure [INSTALL_FAILED_TEST]' "$fixture/apps.log"
-ok "CarLife install failure records PM output and still allows CarWith to install"
-cw_install_apps > "$fixture/apps.log" 2>&1
+if FAIL_PM=yes cw_verify_apps; then echo "Unavailable Package Manager accepted" >&2; exit 1; fi
+ok "automatic deployment verifies mounted files after boot and requires Package Manager"
 FAKE_BINDER=found
-assert_status apk match
-assert_status jar match
-assert_status app_kind user
-assert_status binder found
-assert_status carlife_apk match
-assert_status carlife_package installed
-assert_status carlife_app_kind user
-assert_status package_path "/data/app/~~base=/$CW_CARWITH_PACKAGE/base.apk"
-assert_status reboot_required no
-assert_status apps_result OK
-cp "$fixture/status.json" "$fixture/running-status.json"
-[ "$(wc -l < "$fixture/pm-installs")" = 3 ]
-cw_install_apps
-[ "$(wc -l < "$fixture/pm-installs")" = 3 ]
-[ "$(wc -l < "$fixture/pm-grants")" = 1 ]
-ok "both signed APKs install as ordinary apps and repeated boots do not reinstall"
-rm "$fixture/carwith-granted"
-if FAKE_GRANT=fail cw_install_apps > "$fixture/apps.log" 2>&1; then echo "Failed grant accepted" >&2; exit 1; fi
-assert_status apps_result CARWITH_PERMISSION_FAILED
-assert_status carwith_permission missing
-grep -F 'Permission denied by fixture' "$fixture/apps.log"
-if FAKE_GRANT=ignored cw_install_apps > "$fixture/apps.log" 2>&1; then echo "Unverified grant accepted" >&2; exit 1; fi
-assert_status apps_result CARWITH_PERMISSION_FAILED
-assert_status carwith_permission missing
-cw_install_apps
-assert_status apps_result OK
+cw_verify_apps
+assert_status app_kind system
+assert_status carlife_app_kind system
+assert_status package_path "/$CW_APK_PATH"
+assert_status carlife_package_path "/$CW_CARLIFE_PATH"
 assert_status carwith_permission granted
-ok "permission denial and silent failure block readiness until the grant is verified"
-if SYSTEM_PACKAGE="$CW_CARLIFE_PACKAGE" cw_install_apps; then echo "System app accepted" >&2; exit 1; fi
-SYSTEM_PACKAGE="$CW_CARLIFE_PACKAGE" assert_status carlife_app_kind system
-apk="$CW_SYSTEM/data/app/~~base=/$CW_CARWITH_PACKAGE/base.apk"
-printf other > "$apk"
-if cw_install_apps; then echo "Other version accepted as bundled" >&2; exit 1; fi
-assert_status apk different
-[ "$(cat "$apk")" = other ]
-[ "$(wc -l < "$fixture/pm-installs")" = 3 ]
-[ "$(wc -l < "$fixture/pm-grants")" = 4 ]
-ok "system and different user installations are preserved"
-cp "$CW_MODDIR/apps/CarWith.apk" "$apk"
-carlife="$CW_SYSTEM/data/app/~~base=/$CW_CARLIFE_PACKAGE/base.apk"
-printf other > "$carlife"
-if cw_install_apps; then echo "Unrecognized CarLife version was accepted" >&2; exit 1; fi
-[ "$(cat "$carlife")" = other ]
-[ "$(wc -l < "$fixture/pm-installs")" = 3 ]
-printf 'previous bundled CarLife fixture' > "$carlife"
-previous=$(sha256sum "$carlife")
-previous=${previous%% *}
-if CW_CARLIFE_PREVIOUS_SHA="$previous" SYSTEM_PACKAGE="$CW_CARLIFE_PACKAGE" cw_install_apps; then
-  echo "System CarLife was eligible for in-place upgrade" >&2
-  exit 1
-fi
-cw_hash_matches "$carlife" "$previous"
-[ "$(wc -l < "$fixture/pm-installs")" = 3 ]
-CW_CARLIFE_PREVIOUS_SHA="$previous" cw_install_apps
-assert_status carlife_apk match
+assert_status carwith_display_permission granted
+assert_status binder found
 assert_status apps_result OK
-[ "$(wc -l < "$fixture/pm-installs")" = 4 ]
-ok "only the previous bundled user copy of CarLife is upgraded in place"
+assert_status reboot_required no
+cp "$fixture/status.json" "$fixture/running-status.json"
+ok "both original APKs are scanned as system apps"
+if MISSING_PERMISSION="$CW_CARWITH_SECURE_DISPLAY" cw_verify_apps; then
+  echo "Missing secure display permission accepted" >&2; exit 1
+fi
+assert_status apps_result CARWITH_DISPLAY_PERMISSION_FAILED
+MISSING_PERMISSION="$CW_CARWITH_SECURE_DISPLAY" assert_status carwith_display_permission missing
+if MISSING_PERMISSION="$CW_CARWITH_SECURE_SETTINGS" cw_verify_apps; then
+  echo "Missing secure settings permission accepted" >&2; exit 1
+fi
+assert_status apps_result CARWITH_PERMISSION_FAILED
+ok "both CarWith permissions are required for user 0"
+UPDATED_PACKAGE=$CW_CARWITH_PACKAGE
+updated="/data/app/~~base=/$UPDATED_PACKAGE/base.apk"
+mkdir -p "$CW_SYSTEM${updated%/*}"
+cp "$CW_SYSTEM/$CW_APK_PATH" "$CW_SYSTEM$updated"
+cw_verify_apps
+assert_status package_path "$updated"
+assert_status apps_result OK
+if USER_PACKAGE="$CW_CARWITH_PACKAGE" cw_verify_apps; then echo "Ordinary app accepted" >&2; exit 1; fi
+assert_status apps_result CARWITH_INSTALL_FAILED
+printf other > "$CW_SYSTEM$updated"
+if cw_verify_apps; then echo "Mismatched update accepted" >&2; exit 1; fi
+assert_status apk different
+[ "$(cat "$CW_SYSTEM$updated")" = other ]
+UPDATED_PACKAGE=
+ok "matched system update is valid and other versions stay intact"
 cw_undeploy
 assert_status reboot_required yes
 assert_status binder found
-FAKE_BOOT=boot-3
+FAKE_BOOT=boot-2
 cw_guard
-rm "$CW_SYSTEM/system_ext/framework/miui.car.server.jar"
+rm "$CW_SYSTEM/$CW_JAR_PATH" "$CW_SYSTEM/$CW_APK_PATH" "$CW_SYSTEM/$CW_CARLIFE_PATH"
 FAKE_BINDER="not found"
-cw_install_apps
+cw_verify_apps
 assert_status reboot_required no
 assert_status jar missing
 assert_status binder missing
-assert_status app_kind user
-assert_status carlife_app_kind user
-[ "$(wc -l < "$fixture/pm-installs")" = 4 ]
-ok "undeploy stops the JAR on next boot and preserves both user apps"
+assert_status package missing
+assert_status carlife_package missing
+ok "undeploy waits for reboot and stops both apps and the JAR"
 
 FAKE_DEVICE=other expect_error DEVICE_MISMATCH cw_deploy
 FAKE_REGION=mondrian_global expect_error REGION_MISMATCH cw_deploy
@@ -301,20 +207,20 @@ mv "$CW_ADB/post-fs-data.d/${CW_ID}_guard.sh" "$fixture/guard"
 expect_error GUARD_MISSING cw_deploy
 mv "$fixture/guard" "$CW_ADB/post-fs-data.d/${CW_ID}_guard.sh"
 
-cp "$CW_MODDIR/apps/CarWith.apk" "$fixture/apk.backup"
-printf 'corrupt' >> "$CW_MODDIR/apps/CarWith.apk"
+cp "$CW_MODDIR/system/$CW_APK_PATH" "$fixture/apk.backup"
+printf 'corrupt' >> "$CW_MODDIR/system/$CW_APK_PATH"
 expect_error APK_CORRUPT cw_deploy
-cp "$fixture/apk.backup" "$CW_MODDIR/apps/CarWith.apk"
+cp "$fixture/apk.backup" "$CW_MODDIR/system/$CW_APK_PATH"
 cp "$CW_MODDIR/system/system_ext/framework/miui.car.server.jar" "$fixture/jar.backup"
 printf 'corrupt' >> "$CW_MODDIR/system/system_ext/framework/miui.car.server.jar"
 expect_error JAR_CORRUPT cw_deploy
 cp "$fixture/jar.backup" "$CW_MODDIR/system/system_ext/framework/miui.car.server.jar"
-mv "$CW_MODDIR/apps/CarLife.apk" "$fixture/carlife.backup"
+mv "$CW_MODDIR/system/$CW_CARLIFE_PATH" "$fixture/carlife.backup"
 expect_error CARLIFE_CORRUPT cw_deploy
-cp "$fixture/carlife.backup" "$CW_MODDIR/apps/CarLife.apk"
-printf 'corrupt' >> "$CW_MODDIR/apps/CarLife.apk"
+cp "$fixture/carlife.backup" "$CW_MODDIR/system/$CW_CARLIFE_PATH"
+printf 'corrupt' >> "$CW_MODDIR/system/$CW_CARLIFE_PATH"
 expect_error CARLIFE_CORRUPT cw_deploy
-cp "$fixture/carlife.backup" "$CW_MODDIR/apps/CarLife.apk"
+cp "$fixture/carlife.backup" "$CW_MODDIR/system/$CW_CARLIFE_PATH"
 cw_deploy
 FAKE_BOOT=boot-4 FAKE_ROM=OS3.0.3.0.VMNEUXM cw_guard
 [ -f "$CW_MODDIR/skip_mount" ]

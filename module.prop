@@ -1,6 +1,6 @@
 id=carwith_mondrian_eea
 name=CarWith for mondrian EEA
-version=1.2.5
-versionCode=10205
+version=1.2.6
+versionCode=10206
 author=voxqon
-description=CarWith and Xiaomi CarLife as user apps plus a systemless service JAR. Magisk / APatch, no MetaModule required.
+description=CarWith and Xiaomi CarLife as system apps with the car service JAR. Deploys automatically after reboot. Magisk / APatch.

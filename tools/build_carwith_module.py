@@ -9,19 +9,19 @@ import tempfile
 import zipfile
 from pathlib import Path
 from build_carwith_overlay import JAR_SHA, JAR_SOURCE, build_layer
-from prepare_carlife_payload import CARLIFE_SHA, CARLIFE_TARGET, MODULE, ROOT, SOURCE as CARLIFE_SOURCE, prepare
+from prepare_carlife_payload import CARLIFE_SHA, MODULE, ROOT, SOURCE as CARLIFE_SOURCE, prepare
 
 COMPONENTS = ROOT / "payloads"
 OUT_DIR = ROOT / "dist"
 VERSION = dict(line.split("=", 1) for line in (MODULE / "module.prop").read_text().splitlines())["version"]
 STEM = f"CarWith_mondrian_EEA_OS3.0.2.0_v{VERSION}"
 PAYLOADS = {
-    "apps/CarWith.apk": (
+    "product/app/CarWith/CarWith.apk": (
         COMPONENTS / "CarWith_4.0.23-20261016.apk",
         "23bc945cdca484e8a5e52325ccfa33b91dcd09b540000ee994fc9799b4d1b54d",
     ),
-    "framework/miui.car.server.jar": (JAR_SOURCE, JAR_SHA),
-    CARLIFE_TARGET: (CARLIFE_SOURCE, CARLIFE_SHA),
+    "system_ext/framework/miui.car.server.jar": (JAR_SOURCE, JAR_SHA),
+    "product/app/CarLife/CarLife.apk": (CARLIFE_SOURCE, CARLIFE_SHA),
 }
 CORE_HASHES = {
     "/system/framework/framework.jar": "6e961ac72a73285005fc68c87e714a18b910a5cb6bbfc13d6bc120ad350de5d7",
@@ -61,6 +61,16 @@ def read_verified(source, expected):
     if digest(data) != expected:
         raise ValueError(f"Input hash mismatch: {source}")
     return data
+
+
+def system_payloads():
+    native, carlife = prepare()
+    payloads = {name: read_verified(source, sha) for name, (source, sha) in PAYLOADS.items()}
+    with zipfile.ZipFile(CARLIFE_SOURCE) as archive:
+        for name in native:
+            target = f"product/app/CarLife/lib/arm64/{Path(name).name}"
+            payloads[target] = archive.read(name)
+    return payloads, native, carlife
 
 
 def normalized(path):
@@ -121,21 +131,21 @@ def main():
     if args.source_only:
         print(json.dumps(build_source(), indent=2))
         return
-    native, carlife = prepare()
-    payload_contents = {name: read_verified(source, sha) for name, (source, sha) in PAYLOADS.items()}
+    system_files, native, carlife = system_payloads()
+    payload_contents = {f"overlay/{name}": data for name, data in system_files.items()}
     with tempfile.TemporaryDirectory(prefix="cw-release-") as temporary:
-        layer = build_layer(Path(temporary) / "carwith-layer.img")
+        layer = build_layer(Path(temporary) / "carwith-layer.img", system_files)
     layer_sha = digest(layer)
     payload_contents["carwith-layer.img"] = layer
     payload_contents["carwith-layer.sha256"] = f"{layer_sha}\n".encode("ascii")
     manifest = {
         "module_id": "carwith_mondrian_eea",
         "module_version": VERSION,
-        "default_deployment": "off",
+        "default_deployment": "on",
         "modified_or_resigned": False,
-        "apatch_mount": "JAR-only read-only EROFS + OverlayFS; no system directory in the installed module.",
+        "apatch_mount": "Read-only EROFS + OverlayFS for /product/app and /system_ext/framework.",
         "layer_sha256": layer_sha,
-        "app_installation": "Original APKs installed by Android Package Manager as user apps for user 0.",
+        "app_installation": "Original APKs scanned as system apps from /product/app on first reboot.",
         "jar_source_rom": "mondrian_images_OS3.0.8.0.VMNCNXM_20260601.0000.00_15.0_cn_dd8b3061a3.tgz",
         "jar_source_rom_sha256": "bdf0e0889fb4722f15862eaedf1e6e15a4bb84a4cdaf029ebedc3a512922c668",
         "target_rom": "mondrian_eea_global_images_OS3.0.2.0.VMNEUXM_20260319.0000.00_15.0_eea_b3e48db574.tgz",
@@ -150,7 +160,7 @@ def main():
         },
         "carlife": carlife,
         "files": [
-            {"path": path, "sha256": sha, "size": len(payload_contents[path])}
+            {"path": f"/{path}", "sha256": sha, "size": len(system_files[path])}
             for path, (_, sha) in PAYLOADS.items()
         ],
         "carlife_apk_native_entries": [
@@ -160,6 +170,8 @@ def main():
         "validation_scope": "Host checks only for this release; device and head-unit validation pending.",
     }
     contents = {name: normalized(MODULE / name) for name in RUNTIME_FILES}
+    contents["carlife-native.sha256"] = normalized(MODULE / "carlife-native.sha256")
+    payload_contents["carlife-native.sha256"] = contents["carlife-native.sha256"]
     contents.update(payload_contents)
     contents["payload-manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
     contents["payload.sha256"] = checksums(payload_contents)
@@ -170,8 +182,8 @@ def main():
     report = {
         "install": install, "source": source,
         "payloads_verified": True, "carlife_native_entries_verified": len(native),
-        "jar_only_layer_sha256": layer_sha,
-        "archive_checksums_verified": True, "default_deployment": "off", "device_tested": False,
+        "layer_sha256": layer_sha,
+        "archive_checksums_verified": True, "default_deployment": "on", "device_tested": False,
     }
     (OUT_DIR / f"{STEM}_verification.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"

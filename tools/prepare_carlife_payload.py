@@ -11,7 +11,6 @@ MODULE = ROOT
 SOURCE = ROOT / "payloads/CarLife_xiaomi_8.8.5_274.apk"
 CARLIFE_SHA = "9d0b7eee4b1a27eda01fb16051cdfe036cb6a5a73bad9294cade1bb725aab82f"
 CARLIFE_CERT = "509e03e376b676b25adc41c3dbda6dfa5d0ff12dba1c8c0ca32ad110eea78667"
-CARLIFE_TARGET = "apps/CarLife.apk"
 CARLIFE_NATIVE_SHA = "420c6de2436243a6d09889e1d6e50fae5aea6aa3224e8cd007f6c04053f1ba78"
 
 

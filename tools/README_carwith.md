@@ -1,7 +1,7 @@
 # 构建与测试
 
 GitHub 源码包以模块文件为仓库根目录，已包含安装器、页面资源、第三方许可，
-以及两个原始 APK 和服务 JAR。CarLife 原生库留在原始 APK 内，EROFS 镜像只含服务 JAR。
+以及两个原始 APK 和服务 JAR。构建时将 CarLife 的 49 个 ARM64 原生文件从已校验的 APK 提取到系统应用旁的 `lib/arm64/`。
 
 ## 构建
 
@@ -40,8 +40,8 @@ python tools/build_carwith_module.py
 python tools/build_carwith_module.py --source-only
 ```
 
-安装包通过 ZIP 打包原始 APK、JAR 和 JAR 的只读镜像。安装时核对文件哈希。
-Magisk 将 JAR 放入模块的 `system/system_ext/framework/`，APatch 通过镜像挂载 JAR。
+安装包包含原始 APK、JAR、CarLife 原生文件和对应的 EROFS 镜像。安装时核对文件哈希。
+Magisk 使用模块的 `system/` 目录，APatch 使用镜像挂载 `/product/app/` 和 `/system_ext/framework/`。两者都在安装后首次重启时自动部署。
 
 ## 测试
 
@@ -69,6 +69,6 @@ STATUS_FIXTURE="$tests/module/running-status.json" node tools/test_carwith_webui
 页面测试另需 Node.js 18+、Playwright 和对应 Chromium；
 可用 `PLAYWRIGHT_PATH` 指定 Playwright 包路径，或用 `CHROMIUM_EXE` 指定浏览器。
 测试模拟 Android 服务和系统挂载，覆盖两个管理器的首次安装、旧版升级、损坏包拒绝、
-挂载回滚和普通应用安装。页面截图和结果保存在 `dist/webui-tests/`。
+挂载回滚、系统应用识别和权限检查。页面截图和结果保存在 `dist/webui-tests/`。
 
 GitHub 仓库使用源码包内容；完整安装 ZIP 作为 Release 附件。

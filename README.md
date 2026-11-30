@@ -23,35 +23,29 @@
 | 小米定制 CarLife | `8.8.5` / `com.baidu.carlife.xiaomi`，含原始 ARM64 库 |
 | 车联服务 | `miui.car.server.jar` |
 
-只有 `miui.car.server.jar` 挂载到 `/system_ext/framework/`。系统启动后通过 Android 软件包管理器把两个原始签名 APK 安装为主用户的普通应用，由 Android 处理原生库。
+模块在开机时将 CarWith 和 CarLife 挂载到 `/product/app/`，由 Android 扫描为系统应用。CarLife 的 ARM64 原生文件随应用挂载，`miui.car.server.jar` 挂载到 `/system_ext/framework/`。
 
 ## 安装与管理
 
-1. 在 Magisk 或 APatch 中安装发布的模块 ZIP，然后重启。
-2. 打开管理页面：APatch 使用模块 WebUI；Magisk 使用 [WebUI X: Portable](https://github.com/MMRLApp/WebUI-X-Portable/releases)，允许 Root 和 Shell 权限。
-3. 开启“部署组件”并确认，再次重启。
-4. 启动完成后返回页面，刷新查看两个普通应用的安装结果和车联服务状态。通过“连接设置”打开 CarWith。
+1. 在 Magisk 或 APatch 中安装模块 ZIP，然后重启。首次安装和升级都会自动部署三个组件。
+2. 启动完成后打开管理页面，查看系统应用和车联服务状态。通过“连接设置”打开 CarWith。APatch 使用模块 WebUI。Magisk 使用 [WebUI X: Portable](https://github.com/MMRLApp/WebUI-X-Portable/releases)，允许 Root 和 Shell 权限。
 
-初装和升级均默认关闭部署。APatch 安装后的模块不含 `system/` 目录，通过自带只读镜像挂载 JAR，无需安装 MetaModule。Magisk 使用原生模块挂载。
+APatch 通过模块自带的只读镜像挂载组件，无需安装 MetaModule。Magisk 使用原生模块挂载。
 
-启用部署后，模块会校验已安装的 CarWith APK，并向匹配版本授予 `WRITE_SECURE_SETTINGS`，修复连接车机时写入系统设置失败导致的闪退。Android 会保存这项权限，取消部署后可能继续保留。
-
-从旧版升级时，先重启让 Root 管理器替换旧版模块，再开启部署。旧版系统应用随旧挂载退出。重新部署后，模块此前附带的 CarLife 8.8.4 普通应用会原地更新至 8.8.5，保留应用数据。其他同包名版本会保留。如页面显示“检测到系统应用”，可通过诊断路径定位旧模块或 ROM 自带版本。应用安装错误可查看模块内的 `state/apps.log`。
+系统完成启动后，模块会核对 CarWith 的 `CAPTURE_SECURE_VIDEO_OUTPUT` 和 `WRITE_SECURE_SETTINGS` 权限。升级时由 Android 处理已有的同签名应用。旧版安装的同版本 APK 可能仍显示为 `/data/app/` 下的系统应用更新。应用和权限的检查结果见模块内的 `state/apps.log`。
 
 ## 取消与卸载
 
-- **取消部署：** 关闭页面中的部署开关并重启，服务 JAR 停止挂载。
-- **卸载：** 在 Root 管理器中卸载模块，然后重启。若还要移除两个普通应用，可在 Android 应用管理中卸载。
-
-取消部署和卸载模块均保留已安装的普通应用。
+- **取消部署**时关闭页面中的部署开关并重启，停止挂载三个组件。
+- **卸载**时在 Root 管理器中移除模块并重启，系统会重新扫描没有模块挂载的应用目录。
 
 ## 验证范围
 
-主机测试覆盖安装与升级布局、挂载回滚、普通应用安装、权限校验及页面状态。“基础服务就绪”表示包类型、APK 哈希、CarWith 所需权限、JAR 和服务注册检查通过。车机连接仍需在目标 HyperOS 设备上验证。
+主机测试覆盖安装与升级布局、挂载回滚、系统应用和权限检查及页面状态。“基础服务就绪”表示系统应用、APK 和原生文件、CarWith 所需权限、JAR 和服务注册检查通过。车机连接仍需在目标 HyperOS 设备上验证。
 
 ## 源码与来源
 
-GitHub 源码包的 `payloads/` 已包含 CarWith、CarLife 两个原始 APK 和服务 JAR。构建脚本生成只含 JAR 的 APatch 镜像，详见 [tools/README_carwith.md](tools/README_carwith.md)。
+GitHub 源码包的 `payloads/` 已包含 CarWith、CarLife 两个原始 APK 和服务 JAR。构建脚本会为 APatch 生成包含三个组件的只读镜像。详见 [tools/README_carwith.md](tools/README_carwith.md)。
 
 第三方来源与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [licenses/](licenses/)。
 

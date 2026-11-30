@@ -25,7 +25,7 @@ following components retain their own licenses and ownership:
   the ordinary CarLife APK downloaded through Baidu's
   official owner page: https://carlife.baidu.com/carlife/carowner
   The ordinary APK is a certificate reference only and is not distributed here.
-  The 49 files under the APK's `lib/arm64-v8a/` are installed by Android.
+  The module packages the 49 files from the APK's `lib/arm64-v8a/` alongside the system APK.
   They include a speech model named `libvad.dnn.so` and 48 ELF libraries.
   APK, libraries and bundled third-party materials
   remain the property of their respective rights holders. No relicensing is

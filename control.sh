@@ -13,11 +13,12 @@ case "${1:-status}" in
     ;;
   open)
     [ "$(getprop sys.boot_completed)" = 1 ] || { echo BOOT_INCOMPLETE >&2; exit 1; }
-    cw_package_info "$CW_CARWITH_PACKAGE" "$CW_APK_SHA" || { echo CARWITH_INSTALL_FAILED >&2; exit 1; }
-    if [ "$CW_PACKAGE_KIND" = user ] && [ "$CW_PACKAGE_APK" = match ] && [ "$(cw_carwith_permission)" != granted ]; then
-      echo CARWITH_PERMISSION_FAILED >&2
-      exit 1
-    fi
+    cw_check_system_app "$CW_CARWITH_PACKAGE" "$CW_APK_SHA" 2>/dev/null ||
+      { echo CARWITH_INSTALL_FAILED >&2; exit 1; }
+    [ "$(cw_carwith_permission "$CW_CARWITH_SECURE_DISPLAY")" = granted ] ||
+      { echo CARWITH_DISPLAY_PERMISSION_FAILED >&2; exit 1; }
+    [ "$(cw_carwith_permission "$CW_CARWITH_SECURE_SETTINGS")" = granted ] ||
+      { echo CARWITH_PERMISSION_FAILED >&2; exit 1; }
     am start --user 0 -n com.miui.carlink/com.carwith.launcher.settings.phone.UCarConnectInfoActivity
     ;;
   reboot)

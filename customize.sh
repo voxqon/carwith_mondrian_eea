@@ -21,10 +21,9 @@ ui_print "- Checking original components"
 ) || abort "! Payload checksum failed."
 cw_check_payload || abort "! Invalid original payload: $CW_ERROR"
 if [ "$CW_INSTALL_MANAGER" = Magisk ]; then
-  mkdir -p "$MODPATH/system/system_ext/framework" &&
-    mv "$CW_JAR" "$MODPATH/system/system_ext/framework/miui.car.server.jar" &&
+  mv "$MODPATH/overlay" "$MODPATH/system" &&
     rm -f "$MODPATH/carwith-layer.img" "$MODPATH/carwith-layer.sha256" ||
-    abort "! Cannot stage the Magisk service JAR."
+    abort "! Cannot stage the Magisk system components."
 fi
 rm -f "$MODPATH/payload.sha256" || abort "! Cannot remove installation checksums."
 
@@ -39,8 +38,8 @@ chmod 0600 "$MODPATH/state/manager"
 touch "$MODPATH/skip_mount" || abort "! Cannot initialize deployment switch"
 if [ "$CW_INSTALL_MANAGER" = APatch ]; then
   cw_write_state mount_mode apatch_overlay || abort "! Cannot record mount mode"
-  cw_write_state deployment off || abort "! Cannot initialize deployment"
   cw_check_backend || abort "! Native overlay unavailable: $CW_ERROR"
+  rm -rf "$MODPATH/overlay" || abort "! Cannot remove the staging files."
 fi
 
 # Register one fixed, module-owned early hook; check it before allowing deployment.
@@ -50,12 +49,16 @@ CW_HOOK="$CW_HOOK_DIR/${CW_ID}_guard.sh"
 cp -f "$MODPATH/boot-guard.sh" "$CW_HOOK" || abort "! Cannot install early validation hook"
 set_perm "$CW_HOOK" 0 0 0755
 cw_check_hook || abort "! Early validation hook check failed"
-
-ui_print "- CarWith and CarLife install as user apps. Only the service JAR is mounted."
-ui_print "- Installation starts UNDEPLOYED, including module upgrades"
-ui_print "- Reboot once, then open WebUI and select Deploy; reboot to apply"
 if [ "$CW_INSTALL_MANAGER" = APatch ]; then
-  ui_print "- APatch: the module mounts the JAR itself; no MetaModule required"
+  cw_write_state deployment on || abort "! Cannot enable automatic deployment"
+else
+  rm -f "$MODPATH/skip_mount" || abort "! Cannot enable automatic deployment"
+fi
+
+ui_print "- Deployment is enabled by default, including module upgrades"
+ui_print "- Reboot to load the service JAR and install CarWith and CarLife as system apps"
+if [ "$CW_INSTALL_MANAGER" = APatch ]; then
+  ui_print "- APatch: the module mounts the components; no MetaModule required"
 else
   ui_print "- Magisk: open with WebUI X: Portable (root / ksu.exec permission)"
 fi

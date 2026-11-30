@@ -48,7 +48,7 @@ printf 'nodev\toverlay\nerofs\n' > "$CW_FILESYSTEMS"
 if cw_check_backend; then echo "Missing image accepted" >&2; exit 1; fi
 [ "$CW_ERROR" = LAYER_CORRUPT ]
 printf 'corrupt' > "$CW_MODDIR/carwith-layer.img"
-if cw_check_backend; then echo "Corrupt image accepted" >&2; exit 1; fi
+if cw_check_layer; then echo "Corrupt image accepted" >&2; exit 1; fi
 [ "$CW_ERROR" = LAYER_CORRUPT ]
 cp "$3/carwith-layer.img" "$3/carwith-layer.sha256" "$CW_MODDIR/"
 mv "$CW_MODDIR/post-mount.sh" "$fixture/post-mount.backup"
@@ -73,14 +73,11 @@ cw_undeploy
 rm "$CW_ADB/modules_update/$CW_ID/skip_mount" "$CW_ADB/modules_update/$CW_ID/state/"*
 rmdir "$CW_ADB/modules_update/$CW_ID/state" "$CW_ADB/modules_update/$CW_ID"
 CW_MOUNTINFO="$fixture/mountinfo"
-printf '10 1 0:10 / /system_ext/framework ro,relatime - overlay overlay ro,lowerdir=%s/overlay_root/system_ext/framework:/system_ext/framework
-' "$CW_MODDIR" > "$CW_MOUNTINFO"
+printf '%s\n' '10 1 0:10 / /system_ext/framework ro,relatime - overlay overlay ro,lowerdir=system_ext/framework:/system_ext/framework' > "$CW_MOUNTINFO"
+[ "$(cw_overlay_state)" = partial ]
+printf '11 1 0:11 / /product/app ro,relatime - overlay overlay ro,lowerdir=%s/overlay_root/product/app:/product/app\n' "$CW_MODDIR" >> "$CW_MOUNTINFO"
 [ "$(cw_overlay_state)" = active ]
-printf '10 1 0:10 / /system_ext/framework ro,relatime - overlay overlay ro,lowerdir=system_ext/framework:/system_ext/framework
-' > "$CW_MOUNTINFO"
-[ "$(cw_overlay_state)" = active ]
-printf '10 1 0:10 / /system_ext/framework ro,relatime - overlay overlay ro,lowerdir=unrelated/framework:/system_ext/framework
-' > "$CW_MOUNTINFO"
+printf '%s\n' '10 1 0:10 / /system_ext/framework ro,relatime - overlay overlay ro,lowerdir=unrelated/framework:/system_ext/framework' > "$CW_MOUNTINFO"
 [ "$(cw_overlay_state)" = missing ]
 printf 'erofs
 ' > "$CW_FILESYSTEMS"
@@ -103,11 +100,8 @@ umount() {
 ' "$*" >> "$fixture/mount-options"
   [ "$1" != -l ] || [ "${FAIL_DETACH:-no}" != yes ]
 }
-cw_hash_matches() {
-  case "$1" in
-    /system_ext/framework/miui.car.server.jar) [ "${FAIL_FINAL_HASH:-no}" != yes ] ;;
-    *) [ -f "$1" ] && [ "$(command sha256sum "$1" | cut -d ' ' -f 1)" = "$2" ] ;;
-  esac
+cw_check_system_files() {
+  [ "$1" = "$CW_SYSTEM" ] && [ "${FAIL_FINAL_HASH:-no}" != yes ] || cw_error APK_CORRUPT
 }
 reset_mount() {
   cw_write_state deployment on
@@ -117,15 +111,19 @@ assert_rollback() {
   [ "$(cw_desired)" = off ]
   [ "$(cat "$CW_MODDIR/state/guard_reason")" = OVERLAY_MOUNT_FAILED ]
 }
-for FAIL_TARGET in "$CW_MODDIR/overlay_root" /system_ext/framework; do
+for FAIL_TARGET in "$CW_MODDIR/overlay_root" /system_ext/framework /product/app; do
   reset_mount
   if cw_overlay_mount; then echo "Failed native mount accepted" >&2; exit 1; fi
   assert_rollback
-  if [ "$FAIL_TARGET" = /system_ext/framework ]; then
-    grep -qx "umount $CW_MODDIR/overlay_root" "$fixture/mount-options"
-  else
-    ! grep -q '^umount' "$fixture/mount-options" || exit 1
-  fi
+  case "$FAIL_TARGET" in
+    /product/app)
+      grep -qx 'umount /system_ext/framework' "$fixture/mount-options"
+      grep -qx "umount $CW_MODDIR/overlay_root" "$fixture/mount-options"
+      ! grep -qx 'umount /product/app' "$fixture/mount-options" || exit 1 ;;
+    /system_ext/framework)
+      grep -qx "umount $CW_MODDIR/overlay_root" "$fixture/mount-options" ;;
+    *) ! grep -q '^umount' "$fixture/mount-options" || exit 1 ;;
+  esac
 done
 FAIL_TARGET=
 reset_mount
@@ -134,7 +132,7 @@ assert_rollback
 grep -qx 'umount /system_ext/framework' "$fixture/mount-options"
 grep -qx "umount $CW_MODDIR/overlay_root" "$fixture/mount-options"
 reset_mount
-if FAIL_FINAL_HASH=yes cw_overlay_mount; then echo "Final JAR hash failure accepted" >&2; exit 1; fi
+if FAIL_FINAL_HASH=yes cw_overlay_mount; then echo "Final component hash failure accepted" >&2; exit 1; fi
 assert_rollback
 grep -qx 'umount /system_ext/framework' "$fixture/mount-options"
 ! grep -qx "umount $CW_MODDIR/overlay_root" "$fixture/mount-options" || exit 1
@@ -148,10 +146,11 @@ rm "$CW_SYSTEM/system_ext/framework/miui.car.server.jar"
 reset_mount
 cw_overlay_mount
 grep -qx "umount -l $CW_MODDIR/overlay_root" "$fixture/mount-options"
-[ "$(wc -l < "$fixture/mount-options")" = 3 ]
+[ "$(wc -l < "$fixture/mount-options")" = 4 ]
+grep -qx -- '-t overlay overlay -o ro,lowerdir=product/app:/product/app /product/app' "$fixture/mount-options"
 grep -qx -- '-t overlay overlay -o ro,lowerdir=system_ext/framework:/system_ext/framework /system_ext/framework' "$fixture/mount-options"
 [ "$(cat "$CW_MODDIR/state/mount_result")" = OVERLAY_MOUNTED ]
 if FAKE_BOOT_COMPLETED=1 cw_overlay_mount; then echo "Live remount accepted" >&2; exit 1; fi
 [ "$CW_ERROR" = BOOT_STAGE_REQUIRED ]
 echo "PASS backend selection, boot guard, image integrity, deployment, update cancellation and detection"
-echo "PASS JAR-only mount, failure rollback, existing JAR protection and live-remount refusal"
+echo "PASS both overlay mounts, failure rollback, existing JAR protection and live-remount refusal"
